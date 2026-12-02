@@ -63,6 +63,7 @@ interface DomEvent {
 type DomListener = (event: DomEvent) => void;
 interface DomDocument {
   readonly body: DomElement;
+  readonly activeElement: unknown;
   createElement(tag: string): DomElement;
   getSelection(): DomSelection | null;
   execCommand(command: string, showUi: boolean, value: string): boolean;
@@ -256,6 +257,7 @@ export function insertIntoComposer(text: string, from: DomElement): boolean {
   field.setSelectionRange(start, end);
   if (document.execCommand("insertText", false, insert) && field.value === next) {
     field.setSelectionRange(caret, caret);
+    keepFocus(field, caret);
     return true;
   }
   const setValue = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")?.set;
@@ -265,7 +267,22 @@ export function insertIntoComposer(text: string, from: DomElement): boolean {
   if (field.value !== next) return false;
   field.focus();
   field.setSelectionRange(caret, caret);
+  keepFocus(field, caret);
   return true;
+}
+
+/**
+ * Puts focus back in the composer if something takes it in the moments after the quote lands,
+ * such as the host reacting to the press that triggered it.
+ */
+function keepFocus(field: DomField, caret: number): void {
+  for (const delay of [0, 60, 200]) {
+    setTimeout(() => {
+      if (document.activeElement === field || field.getClientRects().length === 0) return;
+      field.focus();
+      field.setSelectionRange(caret, caret);
+    }, delay);
+  }
 }
 
 function readSelection(): Picked | null {
@@ -328,8 +345,15 @@ function renderBar(
     Object.assign(button.style, { padding: "4px 10px", borderRadius: "6px", cursor: "pointer" });
     button.addEventListener("mouseenter", () => void (button.style.background = colors.hover));
     button.addEventListener("mouseleave", () => void (button.style.background = "transparent"));
-    // Act on mousedown and cancel it, so pressing the bar does not clear the selection first.
+    // Cancel mousedown so pressing the bar keeps the selection and focus where they are, then act on
+    // click, once the press is over: acting on mousedown removed the bar under the pointer, and the
+    // release then landed on the chat, which took focus back from the composer in the desktop app.
     button.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    button.addEventListener("mouseup", (event) => event.stopPropagation());
+    button.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
       hide();
