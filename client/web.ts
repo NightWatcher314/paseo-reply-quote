@@ -1,4 +1,5 @@
 import { Platform } from "react-native";
+import { toBlockquote } from "./blocks";
 
 // This plugin typechecks without the DOM library. Declare only what this module uses.
 interface DomRect {
@@ -17,12 +18,23 @@ interface DomElement {
   textContent: string | null;
   closest(selector: string): DomElement | null;
   querySelector(selector: string): DomElement | null;
+  querySelectorAll(selector: string): ArrayLike<DomElement>;
+  getClientRects(): ArrayLike<DomRect>;
+  readonly tagName: string;
   getAttribute(name: string): string | null;
   setAttribute(name: string, value: string): void;
   contains(node: unknown): boolean;
   appendChild(child: DomElement): void;
   remove(): void;
   addEventListener(type: string, listener: (event: DomEvent) => void): void;
+}
+interface DomField extends DomElement {
+  value: string;
+  readonly selectionStart: number | null;
+  readonly selectionEnd: number | null;
+  focus(): void;
+  setSelectionRange(start: number, end: number): void;
+  dispatchEvent(event: unknown): boolean;
 }
 interface DomNode {
   readonly nodeType: number;
@@ -53,6 +65,7 @@ interface DomDocument {
   readonly body: DomElement;
   createElement(tag: string): DomElement;
   getSelection(): DomSelection | null;
+  execCommand(command: string, showUi: boolean, value: string): boolean;
   addEventListener(type: string, listener: DomListener, capture?: boolean): void;
   removeEventListener(type: string, listener: DomListener, capture?: boolean): void;
 }
@@ -67,15 +80,21 @@ interface DomWindow {
 }
 declare const document: DomDocument;
 declare const window: DomWindow;
+declare const Event: new (type: string, init: { bubbles: boolean }) => unknown;
 
 /** Chat text Paseo renders itself. Rows drawn by other plugins keep their own selection tools. */
 const MESSAGE_SELECTOR = '[data-testid="assistant-message"], [data-testid="user-message"]';
 const AGENT_TAB_SELECTOR = '[data-testid^="workspace-tab-agent_"][aria-selected="true"]';
 const AGENT_TAB_PREFIX = "workspace-tab-agent_";
+/** Paseo marks its composer input with `dataSet={{ composerInput: "" }}`. */
+const COMPOSER_SELECTOR = "[data-composer-input]";
 const GAP = 8;
 
 export interface SelectionQuoteHandlers {
-  /** Puts the quote in the agent's composer; false when there is no composer to take it. */
+  /**
+   * Fallback when no composer is on screen beside the message: puts the quote in the agent's
+   * composer through the plugin API; false when there is none.
+   */
   quote(text: string, agentId: string | null): Promise<boolean>;
   copy(text: string): Promise<void>;
 }
@@ -131,7 +150,7 @@ export function installSelectionQuote(handlers: SelectionQuoteHandlers): () => v
       {
         label: "引用",
         run: async () => {
-          if (await handlers.quote(picked.text, picked.agentId)) {
+          if (insertIntoComposer(picked.text, picked.message) || (await handlers.quote(picked.text, picked.agentId))) {
             document.getSelection()?.removeAllRanges();
             notify("已引用到输入框");
           } else {
@@ -188,6 +207,65 @@ export function installSelectionQuote(handlers: SelectionQuoteHandlers): () => v
     if (frame !== null) window.cancelAnimationFrame(frame);
     hide();
   };
+}
+
+/**
+ * The composer of the chat the message is in. Paseo keeps every open tab and split pane mounted,
+ * hidden with `display: none`, so the search widens from the message one ancestor at a time and
+ * takes the first composer that is on screen.
+ */
+function nearestComposer(from: DomElement): DomField | null {
+  for (let scope: DomElement | null = from; scope; scope = scope.parentElement) {
+    const marked = Array.from(scope.querySelectorAll(COMPOSER_SELECTOR));
+    for (const element of marked) {
+      const field = (/^(TEXTAREA|INPUT)$/.test(element.tagName) ? element : element.querySelector("textarea, input")) as
+        | DomField
+        | null;
+      if (field && field.getClientRects().length > 0) return field;
+    }
+  }
+  return null;
+}
+
+/**
+ * Writes the quote into the composer at its caret, focuses it and leaves the caret after the quote.
+ * The quote starts on a fresh paragraph and is followed by a blank line, so what is typed next is
+ * not folded into the blockquote. Returns whether the composer took it.
+ *
+ * `insertText` goes through the browser's own editing path, which is what the composer's change
+ * handler listens for, and keeps undo working. Assigning `value` through the native setter plus a
+ * bubbling `input` event is the fallback.
+ */
+export function insertIntoComposer(text: string, from: DomElement): boolean {
+  const field = nearestComposer(from);
+  if (!field) return false;
+  const before = field.value;
+  const start = field.selectionStart ?? before.length;
+  const end = field.selectionEnd ?? start;
+  const head = before.slice(0, start);
+  const tail = before.slice(end);
+  const lead = !head || head.endsWith("\n\n") ? "" : head.endsWith("\n") ? "\n" : "\n\n";
+  // The caret lands on its own paragraph after the quote; text after the caret moves down a paragraph.
+  const typed = lead + toBlockquote(text) + "\n\n";
+  const rest = !tail || tail.startsWith("\n\n") ? "" : tail.startsWith("\n") ? "\n" : "\n\n";
+  const insert = typed + rest;
+  const next = head + insert + tail;
+  const caret = head.length + typed.length;
+
+  field.focus();
+  field.setSelectionRange(start, end);
+  if (document.execCommand("insertText", false, insert) && field.value === next) {
+    field.setSelectionRange(caret, caret);
+    return true;
+  }
+  const setValue = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")?.set;
+  if (!setValue) return false;
+  setValue.call(field, next);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  if (field.value !== next) return false;
+  field.focus();
+  field.setSelectionRange(caret, caret);
+  return true;
 }
 
 function readSelection(): Picked | null {
