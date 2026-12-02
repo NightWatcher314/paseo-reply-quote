@@ -1,7 +1,9 @@
 {
   "name": "paseo-reply-quote",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "description": "Quote any part of an agent's reply into the composer, on desktop, web, iOS and Android.",
+  "license": "MIT",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
@@ -12,7 +14,9 @@
     "index.server.tsx",
     "client/",
     "server/",
-    "shared/"
+    "shared/",
+    "assets/",
+    "README.md"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit"

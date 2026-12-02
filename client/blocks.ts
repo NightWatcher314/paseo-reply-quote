@@ -131,9 +131,11 @@ export function joinBlocks(blocks: readonly QuoteBlock[]): string {
 
 /**
  * Sentence ends: Chinese and full-width marks, and ASCII ones followed by a space or line end.
- * A period after a digit is a list number ("1. "), not an end.
+ * A period after a digit is a list number ("1. "), and one after a common abbreviation such as
+ * "e.g." or "Dr." is not an end either.
  */
-const SENTENCE_END = /[。！？；…]+[”’」』）)]*|(?:(?<!\d)\.+|[!?;]+)["')\]*_]*(?=\s|$)|\n+/g;
+const SENTENCE_END =
+  /[。！？；…]+[”’」』）)]*|(?:(?<!\d)(?<!\b(?:e\.g|i\.e|etc|vs|cf|approx|Mr|Mrs|Ms|Dr|St))\.+|[!?;]+)["')\]*_]*(?=\s|$)|\n+/g;
 /** Pieces shorter than this join the next one: a lone "1." or "OK." is not worth a row. */
 const MIN_SENTENCE = 4;
 
@@ -183,7 +185,9 @@ export function appendQuote(prompt: string, quote: string, followUp = ""): strin
  * `**` and backticks. Code and tables stay as written. The quote itself keeps the Markdown.
  */
 export function displayText(block: QuoteBlock): string {
-  if (block.kind === "code" || block.kind === "table") return block.text;
+  if (block.kind === "table") return block.text;
+  // The fence lines are noise in the picker; the quote itself keeps them.
+  if (block.kind === "code") return block.text.replace(/^\s*(`{3,}|~{3,})[^\n]*\n?/, "").replace(/\n?\s*(`{3,}|~{3,})\s*$/, "");
   return block.text
     .split("\n")
     .map((line) =>

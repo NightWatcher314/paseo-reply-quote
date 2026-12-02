@@ -8,12 +8,6 @@ export const FollowUpSchema = z.object({
 });
 export type FollowUp = z.infer<typeof FollowUpSchema>;
 
-export const DEFAULT_FOLLOW_UPS: readonly FollowUp[] = [
-  { label: "展开说说", text: "这段能再展开说说吗？" },
-  { label: "有问题", text: "这里有问题：" },
-  { label: "照这个做", text: "就按这段来做。" },
-];
-
 /** The most follow-ups the bar shows; each gets a number key. */
 export const MAX_FOLLOW_UPS = 9;
 
@@ -22,7 +16,8 @@ export const quoteSettings = defineSettings({
   scope: "host",
   version: 1,
   schema: z.object({
-    followUps: z.array(FollowUpSchema).max(MAX_FOLLOW_UPS).default([...DEFAULT_FOLLOW_UPS]),
+    // Unset until the user saves their own; the client then shows defaults in the app's language.
+    followUps: z.array(FollowUpSchema).max(MAX_FOLLOW_UPS).optional(),
   }),
 });
 

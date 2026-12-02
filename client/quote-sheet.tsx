@@ -1,9 +1,16 @@
-import { useComposers, usePaseo, useSettings, type PluginButtonContentProps } from "@getpaseo/plugin/client";
+import {
+  useComposers,
+  usePaseo,
+  useSettings,
+  useTranslation,
+  type PluginButtonContentProps,
+} from "@getpaseo/plugin/client";
 import { Loading, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { DEFAULT_FOLLOW_UPS, quoteSettings, usableFollowUps } from "../shared/settings";
+import { quoteSettings, usableFollowUps } from "../shared/settings";
 import { displayText, joinBlocks, splitSentences, type QuoteBlock } from "./blocks";
+import { defaultFollowUps, messages } from "./i18n";
 import { insertQuote } from "./insert";
 import { collectReplies, mergeOlder, type Reply, type ReplyMessage } from "./replies";
 
@@ -38,8 +45,11 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   const paseo = usePaseo();
   const [composer] = useComposers({ agentId });
   const toast = useToast();
+  const { t } = useTranslation(messages);
   const settings = useSettings(quoteSettings);
-  const followUps = usableFollowUps(settings.status === "ready" ? settings.values.followUps : DEFAULT_FOLLOW_UPS);
+  const followUps = usableFollowUps(
+    (settings.status === "ready" ? settings.values.followUps : undefined) ?? defaultFollowUps(t),
+  );
   const [state, setState] = useState<LoadState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -74,7 +84,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   useEffect(() => {
     fetchPage(null)
       .then((page) => alive.current && setState(page))
-      .catch((cause: unknown) => alive.current && setError(String((cause as Error)?.message ?? cause)));
+      .catch((cause: unknown) => alive.current && setError(errorText(cause)));
   }, [fetchPage]);
 
   const goOlder = useCallback(async () => {
@@ -92,11 +102,11 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
       setState({ replies, olderCursor: older.olderCursor, hasOlder: older.hasOlder });
       if (replies.length > state.replies.length) setPage(page + 1);
     } catch (cause) {
-      toast.show(`加载失败：${String((cause as Error)?.message ?? cause)}`, { variant: "error" });
+      toast.show(t("sheet.loadOlderFailed", { error: errorText(cause) }), { variant: "error" });
     } finally {
       if (alive.current) setLoadingOlder(false);
     }
-  }, [state, page, loadingOlder, fetchPage, toast]);
+  }, [state, page, loadingOlder, fetchPage, toast, t]);
 
   // Every message's pickable units in both granularities, keyed by message.
   const units = useMemo(() => {
@@ -174,38 +184,45 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
       const text = draft ?? joinBlocks(selectedBlocks);
       if (!text.trim()) return;
       if (!composer) {
-        toast.show("找不到这个 Agent 的输入框", { variant: "error" });
+        toast.show(t("sheet.noComposer"), { variant: "error" });
         return;
       }
       close();
       await insertQuote(composer, text, followUp);
     },
-    [draft, selectedBlocks, composer, close, toast],
+    [draft, selectedBlocks, composer, close, toast, t],
   );
 
   const colors = theme.colors;
   const count = selectedBlocks.length;
-  const unitName = granularity === "sentence" ? "句" : "段";
   const canInsert = draft !== null ? !!draft.trim() : count > 0;
   const width = layout.compact ? undefined : 460;
 
   const actions = (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6 }}>
       <Text style={{ flex: 1, color: colors.foregroundMuted, fontSize: 13 }}>
-        {draft !== null ? "编辑引用内容" : count ? `已选 ${count} ${unitName}` : `点选要引用的${granularity === "sentence" ? "句子" : "段落"}`}
+        {draft !== null
+          ? t("sheet.editing")
+          : granularity === "sentence"
+            ? count
+              ? t("sheet.pickedSentences", { count })
+              : t("sheet.pickSentences")
+            : count
+              ? t("sheet.pickedParagraphs", { count })
+              : t("sheet.pickParagraphs")}
       </Text>
       {draft === null ? (
-        <SmallButton theme={theme} label="编辑" disabled={!count} onPress={() => setDraft(joinBlocks(selectedBlocks))} />
+        <SmallButton theme={theme} label={t("sheet.edit")} disabled={!count} onPress={() => setDraft(joinBlocks(selectedBlocks))} />
       ) : (
-        <SmallButton theme={theme} label="返回" onPress={() => setDraft(null)} />
+        <SmallButton theme={theme} label={t("sheet.back")} onPress={() => setDraft(null)} />
       )}
-      <SmallButton theme={theme} label="插入引用" primary disabled={!canInsert} onPress={() => void insert()} />
+      <SmallButton theme={theme} label={t("sheet.insert")} primary disabled={!canInsert} onPress={() => void insert()} />
     </View>
   );
 
   const followUpRow = followUps.length ? (
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingVertical: 6 }}>
-      <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>引用并接：</Text>
+      <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("sheet.followUpPrefix")}</Text>
       {followUps.map((followUp) => (
         <SmallButton
           key={followUp.label}
@@ -219,7 +236,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   ) : null;
 
   if (error) {
-    return <Text style={{ color: colors.statusDanger, padding: 4 }}>读取回复失败：{error}</Text>;
+    return <Text style={{ color: colors.statusDanger, padding: 4 }}>{t("sheet.loadFailed", { error })}</Text>;
   }
   if (!state) return <Loading />;
 
@@ -250,7 +267,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   }
 
   if (!state.replies.length) {
-    return <Text style={{ color: colors.foregroundMuted, padding: 4 }}>这个 Agent 还没有可引用的回复。</Text>;
+    return <Text style={{ color: colors.foregroundMuted, padding: 4 }}>{t("sheet.empty")}</Text>;
   }
 
   const reply = state.replies[state.replies.length - 1 - page];
@@ -276,21 +293,21 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6 }}>
       <SmallButton
         theme={theme}
-        label={loadingOlder ? "加载中…" : "‹ 更早"}
+        label={loadingOlder ? t("sheet.loading") : t("sheet.older")}
         disabled={!canGoOlder || loadingOlder}
         onPress={() => void goOlder()}
       />
       <View style={{ flex: 1, alignItems: "center" }}>
         <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
-          {page === 0 ? "最新回复" : `往前第 ${page} 轮`} · {formatTime(reply.timestamp)}
+          {page === 0 ? t("sheet.latest") : t("sheet.turnsBack", { count: page })} · {formatTime(reply.timestamp)}
         </Text>
         {reply.question ? (
           <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12, maxWidth: "100%" }}>
-            你问：{oneLine(reply.question)}
+            {t("sheet.youAsked", { question: oneLine(reply.question) })}
           </Text>
         ) : null}
       </View>
-      <SmallButton theme={theme} label="更新 ›" disabled={page === 0} onPress={() => setPage(page - 1)} />
+      <SmallButton theme={theme} label={t("sheet.newer")} disabled={page === 0} onPress={() => setPage(page - 1)} />
     </View>
   );
 
@@ -300,15 +317,15 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         theme={theme}
         value={granularity}
         options={[
-          { value: "paragraph", label: "按段" },
-          { value: "sentence", label: "按句" },
+          { value: "paragraph", label: t("sheet.paragraphs") },
+          { value: "sentence", label: t("sheet.sentences") },
         ]}
         onChange={switchGranularity}
       />
       <View style={{ flex: 1 }} />
       <SmallButton
         theme={theme}
-        label={allPicked ? "取消全选" : "全选本轮"}
+        label={allPicked ? t("sheet.clearTurn") : t("sheet.selectTurn")}
         onPress={() =>
           setSelected((current) => {
             const next = new Set(current);
@@ -320,7 +337,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           })
         }
       />
-      <SmallButton theme={theme} label="清空" disabled={!count} onPress={() => setSelected(new Set())} />
+      <SmallButton theme={theme} label={t("sheet.clear")} disabled={!count} onPress={() => setSelected(new Set())} />
     </View>
   );
 
@@ -339,7 +356,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             style={{ paddingVertical: 8 }}
           >
             <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
-              {stepsOpen ? "▾ 收起" : "▸ 展开"}本轮过程消息（{reply.steps.length} 条）
+              {stepsOpen ? t("sheet.hideSteps") : t("sheet.showSteps", { count: reply.steps.length })}
             </Text>
           </Pressable>
         ) : null}
@@ -375,6 +392,7 @@ function BlockRow({
     <Pressable
       accessibilityRole="checkbox"
       accessibilityState={{ checked: selected }}
+      aria-checked={selected}
       onPress={onPress}
       style={{
         flexDirection: "row",
@@ -445,6 +463,7 @@ function Segmented<Value extends string>({
             key={option.value}
             accessibilityRole="radio"
             accessibilityState={{ checked: active }}
+            aria-checked={active}
             onPress={() => onChange(option.value)}
             style={{ paddingVertical: 7, paddingHorizontal: 12, backgroundColor: active ? colors.accent : colors.surface1 }}
           >
@@ -494,6 +513,10 @@ function SmallButton({
       </Text>
     </Pressable>
   );
+}
+
+function errorText(cause: unknown): string {
+  return String((cause as Error)?.message ?? cause);
 }
 
 function oneLine(text: string): string {

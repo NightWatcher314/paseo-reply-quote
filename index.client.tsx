@@ -2,11 +2,12 @@ import { settingsRpc } from "@getpaseo/plugin";
 import type { PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
 import { copyText } from "@getpaseo/plugin/client/ui";
 import { Platform } from "react-native";
+import { defaultFollowUps, messages } from "./client/i18n";
 import { insertQuote } from "./client/insert";
 import { QuoteSheet } from "./client/quote-sheet";
 import { FollowUpSettings } from "./client/settings-screen";
 import { installSelectionQuote } from "./client/web";
-import { DEFAULT_FOLLOW_UPS, quoteSettings, usableFollowUps, type FollowUp } from "./shared/settings";
+import { quoteSettings, usableFollowUps, type FollowUp } from "./shared/settings";
 
 interface AgentLike {
   id: string;
@@ -17,7 +18,7 @@ interface AgentLike {
 export default function contribute(client: PluginClientContext) {
   const removeSettings = client.addSettingsScreen({
     id: "follow-ups",
-    title: "追问短语",
+    title: messages.message("settings.title"),
     icon: "TextQuote",
     Component: FollowUpSettings,
   });
@@ -32,8 +33,10 @@ export default function contribute(client: PluginClientContext) {
 
 function contributeSelectionBar(client: PluginClientContext) {
   // The bar is plain DOM outside React, so it keeps the last phrases read and rereads them each
-  // time it opens; an edit shows up from the next selection on.
-  let followUps: readonly FollowUp[] = DEFAULT_FOLLOW_UPS;
+  // time it opens; an edit shows up from the next selection on. Null means the user never saved
+  // any, so the defaults follow the app's language.
+  const t: Parameters<typeof defaultFollowUps>[0] = (key) => client.i18n.t(messages, key);
+  let saved: readonly FollowUp[] | null = null;
   let reading = false;
   const refresh = () => {
     if (reading) return;
@@ -43,7 +46,7 @@ function contributeSelectionBar(client: PluginClientContext) {
       .then((result) => {
         if (result.status !== "ready") return;
         const parsed = quoteSettings.schema.safeParse(result.values);
-        if (parsed.success) followUps = usableFollowUps(parsed.data.followUps);
+        if (parsed.success) saved = parsed.data.followUps ?? null;
       })
       .catch(() => {
         // Keep the phrases already loaded.
@@ -61,7 +64,8 @@ function contributeSelectionBar(client: PluginClientContext) {
       return true;
     },
     copy: copyText,
-    followUps: () => followUps,
+    followUps: () => usableFollowUps(saved ?? defaultFollowUps(t)),
+    text: (key) => client.i18n.t(messages, `bar.${key}`),
     refresh,
   });
 }
@@ -91,9 +95,9 @@ function contributePills(client: PluginClientContext) {
       workspaceId: agent.workspaceId,
       agentId: agent.id,
       button: {
-        title: "引用回复",
+        title: messages.message("pill.title"),
         icon: "TextQuote",
-        label: "引用",
+        label: messages.message("pill.label"),
         behavior: { kind: "popover", Content: QuoteSheet },
       },
     });

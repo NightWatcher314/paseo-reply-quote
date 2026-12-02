@@ -1,8 +1,9 @@
-import { useSettings, type PluginSurfaceProps } from "@getpaseo/plugin/client";
+import { useSettings, useTranslation, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { Loading, SettingsAction, SettingsCard, SettingsInput, SettingsSection } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
-import { DEFAULT_FOLLOW_UPS, MAX_FOLLOW_UPS, quoteSettings, type FollowUp } from "../shared/settings";
+import { MAX_FOLLOW_UPS, quoteSettings, type FollowUp } from "../shared/settings";
+import { defaultFollowUps, messages } from "./i18n";
 
 interface Draft {
   /** The revision the draft was opened from; a save against a newer one is rejected. */
@@ -10,8 +11,9 @@ interface Draft {
   readonly followUps: readonly FollowUp[];
 }
 
-/** Settings → Plugins → 追问短语: the buttons that insert a quote followed by a line. */
+/** Settings → Plugins → Follow-up phrases: the buttons that insert a quote followed by a line. */
 export function FollowUpSettings({ theme }: PluginSurfaceProps) {
+  const { t } = useTranslation(messages);
   const settings = useSettings(quoteSettings);
   const [draft, setDraft] = useState<Draft | null>(null);
   // Inputs keep their own text; a new generation remounts them after a reset or reload.
@@ -20,22 +22,22 @@ export function FollowUpSettings({ theme }: PluginSurfaceProps) {
 
   useEffect(() => {
     if (settings.status === "ready" && draft === null) {
-      setDraft({ revision: settings.revision, followUps: settings.values.followUps });
+      setDraft({ revision: settings.revision, followUps: settings.values.followUps ?? defaultFollowUps(t) });
     }
-  }, [settings, draft]);
+  }, [settings, draft, t]);
 
   if (settings.status === "loading") return <Loading />;
   if (settings.status === "error") {
-    return <Text style={{ color: theme.colors.statusDanger }}>读取设置失败：{String(settings.error)}</Text>;
+    return <Text style={{ color: theme.colors.statusDanger }}>{t("settings.readFailed", { error: String(settings.error) })}</Text>;
   }
   if (settings.status === "invalid") {
     return (
-      <SettingsSection title="追问短语">
+      <SettingsSection title={t("settings.title")}>
         <SettingsCard>
           <SettingsAction
-            label="保存的设置无法读取"
+            label={t("settings.invalid")}
             hint={String(settings.error)}
-            actionLabel="恢复默认"
+            actionLabel={t("settings.restore")}
             onPress={() => void settings.reset().then(() => setDraft(null))}
           />
         </SettingsCard>
@@ -62,7 +64,7 @@ export function FollowUpSettings({ theme }: PluginSurfaceProps) {
   };
   const restoreDefaults = () => {
     setSaved(false);
-    setDraft({ ...draft, followUps: [...DEFAULT_FOLLOW_UPS] });
+    setDraft({ ...draft, followUps: defaultFollowUps(t) });
     setGeneration((value) => value + 1);
   };
   const save = async () => {
@@ -85,59 +87,58 @@ export function FollowUpSettings({ theme }: PluginSurfaceProps) {
   };
 
   const incomplete = draft.followUps.some((followUp) => !!followUp.label.trim() !== !!followUp.text.trim());
-  const dirty = JSON.stringify(draft.followUps) !== JSON.stringify(settings.values.followUps);
+  const dirty = JSON.stringify(draft.followUps) !== JSON.stringify(settings.values.followUps ?? defaultFollowUps(t));
 
   return (
     <View style={{ gap: 16 }}>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13, lineHeight: 19 }}>
-        选中聊天文字后，浮动条上除了「引用」「复制」，还会显示这些按钮：先插入引用，再在下面接上一句话，你可以接着改再发送。
-        桌面端按 Q 引用，按 1–9 用对应的短语引用。手机端在引用弹层底部选用。
+        {t("settings.intro")}
       </Text>
       {draft.followUps.map((followUp, index) => (
-        <SettingsSection key={`${generation}:${index}`} title={`短语 ${index + 1}${index < 9 ? `（按 ${index + 1}）` : ""}`}>
+        <SettingsSection key={`${generation}:${index}`} title={t(index < 9 ? "settings.phraseWithKey" : "settings.phrase", { number: index + 1 })}>
           <SettingsCard>
             <SettingsInput
-              label="按钮名称"
+              label={t("settings.label")}
               initialValue={followUp.label}
-              placeholder="例如：展开说说"
+              placeholder={t("settings.labelPlaceholder")}
               onChangeText={(label) => update(index, { label })}
             />
             <SettingsInput
-              label="插入的话"
-              hint="接在引用下面，光标停在这句话后面"
+              label={t("settings.text")}
+              hint={t("settings.textHint")}
               initialValue={followUp.text}
-              placeholder="例如：这段能再展开说说吗？"
+              placeholder={t("settings.textPlaceholder")}
               onChangeText={(text) => update(index, { text })}
             />
-            <SettingsAction label="删除这个短语" actionLabel="删除" onPress={() => remove(index)} />
+            <SettingsAction label={t("settings.removePhrase")} actionLabel={t("settings.remove")} onPress={() => remove(index)} />
           </SettingsCard>
         </SettingsSection>
       ))}
-      <SettingsSection title="管理">
+      <SettingsSection title={t("settings.manage")}>
         <SettingsCard>
           <SettingsAction
-            label="添加短语"
-            hint={`最多 ${MAX_FOLLOW_UPS} 个`}
-            actionLabel="添加"
+            label={t("settings.addPhrase")}
+            hint={t("settings.addHint", { max: MAX_FOLLOW_UPS })}
+            actionLabel={t("settings.add")}
             disabled={draft.followUps.length >= MAX_FOLLOW_UPS}
             onPress={add}
           />
-          <SettingsAction label="恢复默认短语" actionLabel="恢复默认" onPress={restoreDefaults} />
+          <SettingsAction label={t("settings.restorePhrases")} actionLabel={t("settings.restore")} onPress={restoreDefaults} />
           <SettingsAction
-            label={saved && !dirty ? "已保存" : dirty ? "有未保存的修改" : "没有修改"}
+            label={saved && !dirty ? t("settings.saved") : dirty ? t("settings.unsaved") : t("settings.unchanged")}
             error={
               incomplete
-                ? "每个短语的按钮名称和插入的话都要填"
+                ? t("settings.incomplete")
                 : settings.saveError
-                  ? `保存失败：${String(settings.saveError)}`
+                  ? t("settings.saveFailed", { error: String(settings.saveError) })
                   : null
             }
-            actionLabel={settings.saving ? "保存中…" : "保存"}
+            actionLabel={settings.saving ? t("settings.saving") : t("settings.save")}
             disabled={!dirty || incomplete || settings.saving}
             onPress={() => void save()}
           />
           {settings.saveError ? (
-            <SettingsAction label="设置已在别处修改" actionLabel="放弃修改并重新读取" onPress={discard} />
+            <SettingsAction label={t("settings.conflict")} actionLabel={t("settings.reload")} onPress={discard} />
           ) : null}
         </SettingsCard>
       </SettingsSection>

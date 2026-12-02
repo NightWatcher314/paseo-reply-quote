@@ -107,7 +107,11 @@ export interface SelectionQuoteHandlers {
   followUps(): readonly FollowUp[];
   /** Called when the bar opens, to pick up edited follow-ups for the next time. */
   refresh(): void;
+  /** Bar text in the app's current language. */
+  text(key: BarText): string;
 }
+
+export type BarText = "quote" | "copy" | "quoted" | "copied" | "noComposer";
 
 interface BarItem {
   readonly label: string;
@@ -169,10 +173,10 @@ export function installSelectionQuote(handlers: SelectionQuoteHandlers): () => v
       insertIntoComposer(picked.text, picked.message, followUp) ||
       (await handlers.quote(picked.text, picked.agentId, followUp))
     ) {
-      notify("已引用到输入框");
+      notify(handlers.text("quoted"));
     } else {
       await handlers.copy(followUp ? `${toBlockquote(picked.text)}\n\n${followUp}` : picked.text);
-      notify("没有找到输入框，引用内容已复制");
+      notify(handlers.text("noComposer"));
     }
   };
 
@@ -182,12 +186,12 @@ export function installSelectionQuote(handlers: SelectionQuoteHandlers): () => v
     handlers.refresh();
     current = picked;
     items = [
-      { label: "引用", key: "q", run: () => quote(picked, "") },
+      { label: handlers.text("quote"), key: "q", run: () => quote(picked, "") },
       {
-        label: "复制",
+        label: handlers.text("copy"),
         run: async () => {
           await handlers.copy(picked.text);
-          notify("已复制");
+          notify(handlers.text("copied"));
         },
       },
       ...handlers.followUps().map((followUp, index) => ({
@@ -394,7 +398,7 @@ function renderBar(source: DomElement, items: readonly BarItem[], hide: () => vo
     }
     const button = document.createElement("div");
     button.setAttribute("role", "button");
-    button.setAttribute("aria-label", item.key ? `${item.label}（${item.key.toUpperCase()}）` : item.label);
+    button.setAttribute("aria-label", item.key ? `${item.label} (${item.key.toUpperCase()})` : item.label);
     button.textContent = item.label;
     if (item.key) {
       const hint = document.createElement("span");
