@@ -2,6 +2,9 @@
 export interface QuoteBlock {
   readonly kind: "text" | "list" | "heading" | "table" | "code";
   readonly text: string;
+  /** Set on sentences: the block they came from and their place in it, so neighbours rejoin. */
+  readonly group?: string;
+  readonly part?: number;
 }
 
 const FENCE = /^\s*(```|~~~)/;
@@ -110,16 +113,90 @@ export function toBlockquote(text: string): string {
     .join("\n");
 }
 
-/** The plain text a set of selected blocks quotes, in reply order, separated by blank lines. */
+/**
+ * The plain text a set of selected blocks quotes, in reply order. Blocks are separated by blank
+ * lines; neighbouring sentences of one block run on as they were written.
+ */
 export function joinBlocks(blocks: readonly QuoteBlock[]): string {
-  return blocks.map((block) => block.text).join("\n\n");
+  let text = "";
+  blocks.forEach((block, index) => {
+    const previous = blocks[index - 1];
+    if (!previous) text = block.text;
+    else if (block.group !== undefined && block.group === previous.group && block.part === (previous.part ?? -2) + 1)
+      text += (/[\x00-\x7f]$/.test(text) && /^[\x00-\x7f]/.test(block.text) ? " " : "") + block.text;
+    else text += "\n\n" + block.text;
+  });
+  return text;
+}
+
+/**
+ * Sentence ends: Chinese and full-width marks, and ASCII ones followed by a space or line end.
+ * A period after a digit is a list number ("1. "), not an end.
+ */
+const SENTENCE_END = /[。！？；…]+[”’」』）)]*|(?:(?<!\d)\.+|[!?;]+)["')\]*_]*(?=\s|$)|\n+/g;
+/** Pieces shorter than this join the next one: a lone "1." or "OK." is not worth a row. */
+const MIN_SENTENCE = 4;
+
+/**
+ * Splits prose into sentences, for quoting one sentence without editing. Code, tables and
+ * headings stay whole. Each sentence keeps a reference to its block so neighbours rejoin.
+ */
+export function splitSentences(block: QuoteBlock, group: string): QuoteBlock[] {
+  if (block.kind !== "text" && block.kind !== "list") return [block];
+  const pieces: string[] = [];
+  let start = 0;
+  for (const match of block.text.matchAll(SENTENCE_END)) {
+    const end = (match.index ?? 0) + match[0].length;
+    pieces.push(block.text.slice(start, end));
+    start = end;
+  }
+  pieces.push(block.text.slice(start));
+  const sentences: string[] = [];
+  let carry = "";
+  for (const piece of pieces) {
+    const text = carry + piece;
+    if (text.replace(/\s/g, "").length < MIN_SENTENCE) carry = text;
+    else {
+      sentences.push(text.trim());
+      carry = "";
+    }
+  }
+  if (carry.trim()) {
+    if (sentences.length) sentences[sentences.length - 1] += carry.trimEnd();
+    else sentences.push(carry.trim());
+  }
+  if (sentences.length < 2) return [block];
+  return sentences.map((text, part) => ({ kind: block.kind, text, group, part }));
 }
 
 /**
  * The composer prompt after appending a quote: the existing draft, one blank line, the quote,
- * one blank line, ready for the reply.
+ * one blank line, then the follow-up line if there is one, ready for the reply.
  */
-export function appendQuote(prompt: string, quote: string): string {
+export function appendQuote(prompt: string, quote: string, followUp = ""): string {
   const head = prompt.replace(/\s+$/, "");
-  return `${head ? `${head}\n\n` : ""}${quote}\n\n`;
+  return `${head ? `${head}\n\n` : ""}${quote}\n\n${followUp}`;
+}
+
+/**
+ * How a block reads on screen: prose without Markdown marks, so a phone shows words rather than
+ * `**` and backticks. Code and tables stay as written. The quote itself keeps the Markdown.
+ */
+export function displayText(block: QuoteBlock): string {
+  if (block.kind === "code" || block.kind === "table") return block.text;
+  return block.text
+    .split("\n")
+    .map((line) =>
+      line
+        .replace(/^(\s*)#{1,6}\s+/, "$1")
+        .replace(/^(\s*)[-*+]\s+(\[[ xX]\]\s+)?/, (_, indent: string, box?: string) =>
+          `${indent}${box ? (/x/i.test(box) ? "☑ " : "☐ ") : "• "}`,
+        )
+        .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, "$2")
+        .replace(/(^|[^*\w])\*(?=\S)([^*]+?)(?<=\S)\*(?!\*)/g, "$1$2")
+        .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "$1")
+        .replace(/`([^`]+)`/g, "$1"),
+    )
+    .join("\n");
 }

@@ -1,21 +1,32 @@
-import { useComposers, usePaseo, type PluginButtonContentProps } from "@getpaseo/plugin/client";
+import { useComposers, usePaseo, useSettings, type PluginButtonContentProps } from "@getpaseo/plugin/client";
 import { Loading, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { joinBlocks, type QuoteBlock } from "./blocks";
+import { DEFAULT_FOLLOW_UPS, quoteSettings, usableFollowUps } from "../shared/settings";
+import { displayText, joinBlocks, splitSentences, type QuoteBlock } from "./blocks";
 import { insertQuote } from "./insert";
 import { collectReplies, mergeOlder, type Reply, type ReplyMessage } from "./replies";
 
 const PAGE_LIMIT = 200;
 const PREVIEW_LINES = 8;
 
+type Theme = PluginButtonContentProps["theme"];
 type TimelinePage = Awaited<ReturnType<ReturnType<ReturnType<typeof usePaseo>["agents"]["ref"]>["timeline"]["refetch"]>>;
 type Cursor = NonNullable<TimelinePage["startCursor"]>;
+type Granularity = "paragraph" | "sentence";
 
 interface LoadState {
   replies: Reply[];
   olderCursor: Cursor | null;
   hasOlder: boolean;
+}
+
+/** One pickable piece: a paragraph-level block, or one sentence of it. */
+interface Unit {
+  readonly key: string;
+  /** The key of the paragraph-level block the unit belongs to. */
+  readonly paragraph: string;
+  readonly block: QuoteBlock;
 }
 
 export function QuoteSheet(props: PluginButtonContentProps) {
@@ -27,12 +38,16 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   const paseo = usePaseo();
   const [composer] = useComposers({ agentId });
   const toast = useToast();
+  const settings = useSettings(quoteSettings);
+  const followUps = usableFollowUps(settings.status === "ready" ? settings.values.followUps : DEFAULT_FOLLOW_UPS);
   const [state, setState] = useState<LoadState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   // 0 is the newest reply; larger numbers go back in time.
   const [page, setPage] = useState(0);
+  const [granularity, setGranularity] = useState<Granularity>("paragraph");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [draft, setDraft] = useState<string | null>(null);
   const alive = useRef(true);
   useEffect(() => () => void (alive.current = false), []);
@@ -83,30 +98,39 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     }
   }, [state, page, loadingOlder, fetchPage, toast]);
 
-  const reply = state?.replies[state.replies.length - 1 - page] ?? null;
+  // Every message's pickable units in both granularities, keyed by message.
+  const units = useMemo(() => {
+    const byMessage = new Map<string, { paragraph: Unit[]; sentence: Unit[] }>();
+    for (const reply of state?.replies ?? []) {
+      for (const message of [...reply.steps, reply.final]) {
+        const paragraph: Unit[] = [];
+        const sentence: Unit[] = [];
+        message.blocks.forEach((block, index) => {
+          const key = `${message.key}:${index}`;
+          paragraph.push({ key, paragraph: key, block });
+          const parts = splitSentences(block, key);
+          if (parts.length === 1) sentence.push({ key, paragraph: key, block });
+          else parts.forEach((part, at) => sentence.push({ key: `${key}.${at}`, paragraph: key, block: part }));
+        });
+        byMessage.set(message.key, { paragraph, sentence });
+      }
+    }
+    return byMessage;
+  }, [state]);
+  const unitsOf = useCallback(
+    (message: ReplyMessage, level: Granularity = granularity) => units.get(message.key)?.[level] ?? [],
+    [units, granularity],
+  );
 
   const selectedBlocks = useMemo(() => {
-    if (!state) return [] as QuoteBlock[];
     const picked: QuoteBlock[] = [];
-    for (const reply of state.replies) {
+    for (const reply of state?.replies ?? []) {
       for (const message of [...reply.steps, reply.final]) {
-        message.blocks.forEach((block, index) => {
-          if (selected.has(blockKey(message, index))) picked.push(block);
-        });
+        for (const unit of unitsOf(message)) if (selected.has(unit.key)) picked.push(unit.block);
       }
     }
     return picked;
-  }, [state, selected]);
-
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
-  const toggleExpanded = useCallback((key: string) => {
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
+  }, [state, selected, unitsOf]);
 
   const toggle = useCallback((key: string) => {
     setSelected((current) => {
@@ -117,34 +141,82 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     });
   }, []);
 
-  const insert = useCallback(async () => {
-    const text = draft ?? joinBlocks(selectedBlocks);
-    if (!text.trim()) return;
-    if (!composer) {
-      toast.show("找不到这个 Agent 的输入框", { variant: "error" });
-      return;
-    }
-    close();
-    await insertQuote(composer, text);
-  }, [draft, selectedBlocks, composer, close, toast]);
+  /** Switching keeps what was picked: a paragraph becomes all its sentences, a sentence its paragraph. */
+  const switchGranularity = useCallback(
+    (level: Granularity) => {
+      if (level === granularity) return;
+      setSelected((current) => {
+        const next = new Set<string>();
+        for (const byLevel of units.values()) {
+          const from = byLevel[granularity];
+          const to = byLevel[level];
+          const paragraphs = new Set(from.filter((unit) => current.has(unit.key)).map((unit) => unit.paragraph));
+          for (const unit of to) if (paragraphs.has(unit.paragraph)) next.add(unit.key);
+        }
+        return next;
+      });
+      setGranularity(level);
+    },
+    [granularity, units],
+  );
+
+  const toggleExpanded = useCallback((key: string) => {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const insert = useCallback(
+    async (followUp = "") => {
+      const text = draft ?? joinBlocks(selectedBlocks);
+      if (!text.trim()) return;
+      if (!composer) {
+        toast.show("找不到这个 Agent 的输入框", { variant: "error" });
+        return;
+      }
+      close();
+      await insertQuote(composer, text, followUp);
+    },
+    [draft, selectedBlocks, composer, close, toast],
+  );
 
   const colors = theme.colors;
   const count = selectedBlocks.length;
+  const unitName = granularity === "sentence" ? "句" : "段";
   const canInsert = draft !== null ? !!draft.trim() : count > 0;
+  const width = layout.compact ? undefined : 460;
 
   const actions = (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6 }}>
       <Text style={{ flex: 1, color: colors.foregroundMuted, fontSize: 13 }}>
-        {draft !== null ? "编辑引用内容" : count ? `已选 ${count} 段` : "点选要引用的段落"}
+        {draft !== null ? "编辑引用内容" : count ? `已选 ${count} ${unitName}` : `点选要引用的${granularity === "sentence" ? "句子" : "段落"}`}
       </Text>
       {draft === null ? (
         <SmallButton theme={theme} label="编辑" disabled={!count} onPress={() => setDraft(joinBlocks(selectedBlocks))} />
       ) : (
         <SmallButton theme={theme} label="返回" onPress={() => setDraft(null)} />
       )}
-      <SmallButton theme={theme} label="插入引用" primary disabled={!canInsert} onPress={insert} />
+      <SmallButton theme={theme} label="插入引用" primary disabled={!canInsert} onPress={() => void insert()} />
     </View>
   );
+
+  const followUpRow = followUps.length ? (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingVertical: 6 }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>引用并接：</Text>
+      {followUps.map((followUp) => (
+        <SmallButton
+          key={followUp.label}
+          theme={theme}
+          label={followUp.label}
+          disabled={!canInsert}
+          onPress={() => void insert(followUp.text)}
+        />
+      ))}
+    </View>
+  ) : null;
 
   if (error) {
     return <Text style={{ color: colors.statusDanger, padding: 4 }}>读取回复失败：{error}</Text>;
@@ -153,7 +225,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
 
   if (draft !== null) {
     return (
-      <View style={{ minWidth: layout.compact ? undefined : 420 }}>
+      <View style={{ minWidth: width }}>
         {actions}
         <TextInput
           value={draft}
@@ -172,6 +244,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             fontSize: 14,
           }}
         />
+        {followUpRow}
       </View>
     );
   }
@@ -180,52 +253,107 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     return <Text style={{ color: colors.foregroundMuted, padding: 4 }}>这个 Agent 还没有可引用的回复。</Text>;
   }
 
-  const renderBlocks = (message: ReplyMessage) =>
-    message.blocks.map((block, index) => {
-      const key = blockKey(message, index);
-      return <BlockRow key={key} theme={theme} block={block} selected={selected.has(key)} onPress={() => toggle(key)} />;
-    });
-
+  const reply = state.replies[state.replies.length - 1 - page];
   if (!reply) return null;
+  const stepsOpen = expanded.has(reply.key);
+  const visibleMessages = stepsOpen ? [reply.final, ...reply.steps] : [reply.final];
+  const visibleUnits = visibleMessages.flatMap((message) => unitsOf(message));
+  const allPicked = visibleUnits.length > 0 && visibleUnits.every((unit) => selected.has(unit.key));
+
+  const renderUnits = (message: ReplyMessage) =>
+    unitsOf(message).map((unit) => (
+      <BlockRow
+        key={unit.key}
+        theme={theme}
+        block={unit.block}
+        selected={selected.has(unit.key)}
+        onPress={() => toggle(unit.key)}
+      />
+    ));
+
   const canGoOlder = page + 1 < state.replies.length || state.hasOlder;
   const nav = (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6 }}>
-      <SmallButton theme={theme} label={loadingOlder ? "加载中…" : "‹ 更早"} disabled={!canGoOlder || loadingOlder} onPress={goOlder} />
-      <Text style={{ flex: 1, textAlign: "center", color: colors.foregroundMuted, fontSize: 12 }}>
-        {page === 0 ? "最新回复" : `往前第 ${page} 轮`} · {formatTime(reply.timestamp)}
-      </Text>
+      <SmallButton
+        theme={theme}
+        label={loadingOlder ? "加载中…" : "‹ 更早"}
+        disabled={!canGoOlder || loadingOlder}
+        onPress={() => void goOlder()}
+      />
+      <View style={{ flex: 1, alignItems: "center" }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
+          {page === 0 ? "最新回复" : `往前第 ${page} 轮`} · {formatTime(reply.timestamp)}
+        </Text>
+        {reply.question ? (
+          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12, maxWidth: "100%" }}>
+            你问：{oneLine(reply.question)}
+          </Text>
+        ) : null}
+      </View>
       <SmallButton theme={theme} label="更新 ›" disabled={page === 0} onPress={() => setPage(page - 1)} />
     </View>
   );
 
+  const tools = (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4 }}>
+      <Segmented
+        theme={theme}
+        value={granularity}
+        options={[
+          { value: "paragraph", label: "按段" },
+          { value: "sentence", label: "按句" },
+        ]}
+        onChange={switchGranularity}
+      />
+      <View style={{ flex: 1 }} />
+      <SmallButton
+        theme={theme}
+        label={allPicked ? "取消全选" : "全选本轮"}
+        onPress={() =>
+          setSelected((current) => {
+            const next = new Set(current);
+            for (const unit of visibleUnits) {
+              if (allPicked) next.delete(unit.key);
+              else next.add(unit.key);
+            }
+            return next;
+          })
+        }
+      />
+      <SmallButton theme={theme} label="清空" disabled={!count} onPress={() => setSelected(new Set())} />
+    </View>
+  );
+
   return (
-    <View style={{ minWidth: layout.compact ? undefined : 420, maxWidth: layout.compact ? undefined : 560 }}>
+    <View style={{ minWidth: width, maxWidth: layout.compact ? undefined : 600 }}>
       {actions}
+      {tools}
       {nav}
       <View style={{ marginTop: 4 }}>
-        {renderBlocks(reply.final)}
+        {renderUnits(reply.final)}
         {reply.steps.length ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityState={{ expanded: expanded.has(reply.key) }}
+            accessibilityState={{ expanded: stepsOpen }}
             onPress={() => toggleExpanded(reply.key)}
-            style={{ paddingVertical: 4 }}
+            style={{ paddingVertical: 8 }}
           >
             <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
-              {expanded.has(reply.key) ? "▾ 收起" : "▸ 展开"}本轮过程消息（{reply.steps.length} 条）
+              {stepsOpen ? "▾ 收起" : "▸ 展开"}本轮过程消息（{reply.steps.length} 条）
             </Text>
           </Pressable>
         ) : null}
-        {expanded.has(reply.key) ? (
+        {stepsOpen ? (
           <View style={{ marginTop: 4, paddingLeft: 8, borderLeftWidth: 2, borderLeftColor: colors.border }}>
             {reply.steps.map((message) => (
-              <View key={message.key}>{renderBlocks(message)}</View>
+              <View key={message.key}>{renderUnits(message)}</View>
             ))}
           </View>
         ) : null}
       </View>
       {nav}
       {actions}
+      {followUpRow}
     </View>
   );
 }
@@ -236,7 +364,7 @@ function BlockRow({
   selected,
   onPress,
 }: {
-  theme: PluginButtonContentProps["theme"];
+  theme: Theme;
   block: QuoteBlock;
   selected: boolean;
   onPress(): void;
@@ -276,7 +404,8 @@ function BlockRow({
         {selected ? <Text style={{ color: colors.accentForeground, fontSize: 11, lineHeight: 13 }}>✓</Text> : null}
       </View>
       <Text
-        numberOfLines={PREVIEW_LINES}
+        // A picked block shows in full, so what goes into the quote can be read before inserting.
+        numberOfLines={selected ? undefined : PREVIEW_LINES}
         style={{
           flex: 1,
           color: colors.foreground,
@@ -286,9 +415,46 @@ function BlockRow({
           fontWeight: block.kind === "heading" ? "600" : undefined,
         }}
       >
-        {block.text}
+        {displayText(block)}
       </Text>
     </Pressable>
+  );
+}
+
+function Segmented<Value extends string>({
+  theme,
+  value,
+  options,
+  onChange,
+}: {
+  theme: Theme;
+  value: Value;
+  options: readonly { value: Value; label: string }[];
+  onChange(value: Value): void;
+}) {
+  const colors = theme.colors;
+  return (
+    <View
+      accessibilityRole="radiogroup"
+      style={{ flexDirection: "row", borderRadius: 8, borderWidth: 1, borderColor: colors.border, overflow: "hidden" }}
+    >
+      {options.map((option) => {
+        const active = option.value === value;
+        return (
+          <Pressable
+            key={option.value}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: active }}
+            onPress={() => onChange(option.value)}
+            style={{ paddingVertical: 7, paddingHorizontal: 12, backgroundColor: active ? colors.accent : colors.surface1 }}
+          >
+            <Text style={{ color: active ? colors.accentForeground : colors.foreground, fontSize: 13, fontWeight: "500" }}>
+              {option.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
   );
 }
 
@@ -299,7 +465,7 @@ function SmallButton({
   disabled,
   onPress,
 }: {
-  theme: PluginButtonContentProps["theme"];
+  theme: Theme;
   label: string;
   primary?: boolean;
   disabled?: boolean;
@@ -330,8 +496,8 @@ function SmallButton({
   );
 }
 
-function blockKey(message: ReplyMessage, index: number): string {
-  return `${message.key}:${index}`;
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
 }
 
 function formatTime(timestamp: string): string {

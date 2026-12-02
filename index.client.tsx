@@ -1,9 +1,12 @@
+import { settingsRpc } from "@getpaseo/plugin";
 import type { PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
 import { copyText } from "@getpaseo/plugin/client/ui";
 import { Platform } from "react-native";
 import { insertQuote } from "./client/insert";
 import { QuoteSheet } from "./client/quote-sheet";
+import { FollowUpSettings } from "./client/settings-screen";
 import { installSelectionQuote } from "./client/web";
+import { DEFAULT_FOLLOW_UPS, quoteSettings, usableFollowUps, type FollowUp } from "./shared/settings";
 
 interface AgentLike {
   id: string;
@@ -12,20 +15,55 @@ interface AgentLike {
 }
 
 export default function contribute(client: PluginClientContext) {
+  const removeSettings = client.addSettingsScreen({
+    id: "follow-ups",
+    title: "追问短语",
+    icon: "TextQuote",
+    Component: FollowUpSettings,
+  });
   // Web and desktop quote from a bar that pops up over selected chat text. Phones and tablets
   // cannot extend the system selection menu, so they get the composer pill instead.
-  if (Platform.OS === "web") {
-    return installSelectionQuote({
-      async quote(text, agentId) {
-        const [composer] = agentId ? client.composers({ agentId }) : client.composers({ focused: true });
-        if (!composer) return false;
-        await insertQuote(composer, text);
-        return true;
-      },
-      copy: copyText,
-    });
-  }
-  return contributePills(client);
+  const removeQuoting = Platform.OS === "web" ? contributeSelectionBar(client) : contributePills(client);
+  return () => {
+    removeQuoting();
+    removeSettings();
+  };
+}
+
+function contributeSelectionBar(client: PluginClientContext) {
+  // The bar is plain DOM outside React, so it keeps the last phrases read and rereads them each
+  // time it opens; an edit shows up from the next selection on.
+  let followUps: readonly FollowUp[] = DEFAULT_FOLLOW_UPS;
+  let reading = false;
+  const refresh = () => {
+    if (reading) return;
+    reading = true;
+    client
+      .rpc(settingsRpc(quoteSettings.id).read, {})
+      .then((result) => {
+        if (result.status !== "ready") return;
+        const parsed = quoteSettings.schema.safeParse(result.values);
+        if (parsed.success) followUps = usableFollowUps(parsed.data.followUps);
+      })
+      .catch(() => {
+        // Keep the phrases already loaded.
+      })
+      .finally(() => {
+        reading = false;
+      });
+  };
+  refresh();
+  return installSelectionQuote({
+    async quote(text, agentId, followUp) {
+      const [composer] = agentId ? client.composers({ agentId }) : client.composers({ focused: true });
+      if (!composer) return false;
+      await insertQuote(composer, text, followUp);
+      return true;
+    },
+    copy: copyText,
+    followUps: () => followUps,
+    refresh,
+  });
 }
 
 function contributePills(client: PluginClientContext) {

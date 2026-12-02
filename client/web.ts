@@ -1,4 +1,5 @@
 import { Platform } from "react-native";
+import type { FollowUp } from "../shared/settings";
 import { toBlockquote } from "./blocks";
 
 // This plugin typechecks without the DOM library. Declare only what this module uses.
@@ -57,6 +58,10 @@ interface DomEvent {
   readonly button?: number;
   readonly key?: string;
   readonly shiftKey?: boolean;
+  readonly ctrlKey?: boolean;
+  readonly metaKey?: boolean;
+  readonly altKey?: boolean;
+  readonly isComposing?: boolean;
   preventDefault(): void;
   stopPropagation(): void;
 }
@@ -96,8 +101,21 @@ export interface SelectionQuoteHandlers {
    * Fallback when no composer is on screen beside the message: puts the quote in the agent's
    * composer through the plugin API; false when there is none.
    */
-  quote(text: string, agentId: string | null): Promise<boolean>;
+  quote(text: string, agentId: string | null, followUp: string): Promise<boolean>;
   copy(text: string): Promise<void>;
+  /** The follow-up buttons to show, as last loaded. */
+  followUps(): readonly FollowUp[];
+  /** Called when the bar opens, to pick up edited follow-ups for the next time. */
+  refresh(): void;
+}
+
+interface BarItem {
+  readonly label: string;
+  /** The key that presses the item while the bar is open. */
+  readonly key?: string;
+  /** Draws a divider before the item. */
+  readonly divide?: boolean;
+  run(): Promise<void>;
 }
 
 interface Picked {
@@ -144,23 +162,27 @@ export function installSelectionQuote(handlers: SelectionQuoteHandlers): () => v
     if (bar && frame === null) frame = window.requestAnimationFrame(place);
   };
 
+  const quote = async (picked: Picked, followUp: string) => {
+    // No removeAllRanges here: focusing the composer already moved the selection into it, and
+    // clearing the document selection then would also clear the composer's caret.
+    if (
+      insertIntoComposer(picked.text, picked.message, followUp) ||
+      (await handlers.quote(picked.text, picked.agentId, followUp))
+    ) {
+      notify("已引用到输入框");
+    } else {
+      await handlers.copy(followUp ? `${toBlockquote(picked.text)}\n\n${followUp}` : picked.text);
+      notify("没有找到输入框，引用内容已复制");
+    }
+  };
+
+  let items: readonly BarItem[] = [];
   const show = (picked: Picked) => {
     hide();
+    handlers.refresh();
     current = picked;
-    bar = renderBar(picked.message, [
-      {
-        label: "引用",
-        run: async () => {
-          // No removeAllRanges here: focusing the composer already moved the selection into it, and
-          // clearing the document selection then would also clear the composer's caret.
-          if (insertIntoComposer(picked.text, picked.message) || (await handlers.quote(picked.text, picked.agentId))) {
-            notify("已引用到输入框");
-          } else {
-            await handlers.copy(picked.text);
-            notify("没有找到输入框，引用内容已复制");
-          }
-        },
-      },
+    items = [
+      { label: "引用", key: "q", run: () => quote(picked, "") },
       {
         label: "复制",
         run: async () => {
@@ -168,8 +190,29 @@ export function installSelectionQuote(handlers: SelectionQuoteHandlers): () => v
           notify("已复制");
         },
       },
-    ], hide);
+      ...handlers.followUps().map((followUp, index) => ({
+        label: followUp.label,
+        key: String(index + 1),
+        divide: index === 0,
+        run: () => quote(picked, followUp.text),
+      })),
+    ];
+    bar = renderBar(picked.message, items, hide);
     place();
+  };
+
+  // While the bar is open, Q quotes and 1-9 quote with a follow-up. Only bare keys, and only when
+  // nothing editable has focus, so typing and the app's own shortcuts are untouched.
+  const onKeyDown = (event: DomEvent) => {
+    if (!bar || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+    if (isEditable(document.activeElement)) return;
+    const key = event.key?.toLowerCase();
+    const item = items.find((candidate) => candidate.key === key);
+    if (!item) return;
+    event.preventDefault();
+    event.stopPropagation();
+    hide();
+    void item.run();
   };
 
   // The selection settles after the mouse or key is released.
@@ -196,12 +239,14 @@ export function installSelectionQuote(handlers: SelectionQuoteHandlers): () => v
   };
 
   document.addEventListener("mouseup", onMouseUp);
+  document.addEventListener("keydown", onKeyDown, true);
   document.addEventListener("keyup", onKeyUp);
   document.addEventListener("selectionchange", onSelectionChange);
   document.addEventListener("scroll", schedulePlace, true);
   window.addEventListener("resize", schedulePlace);
   return () => {
     document.removeEventListener("mouseup", onMouseUp);
+    document.removeEventListener("keydown", onKeyDown, true);
     document.removeEventListener("keyup", onKeyUp);
     document.removeEventListener("selectionchange", onSelectionChange);
     document.removeEventListener("scroll", schedulePlace, true);
@@ -238,7 +283,7 @@ function nearestComposer(from: DomElement): DomField | null {
  * handler listens for, and keeps undo working. Assigning `value` through the native setter plus a
  * bubbling `input` event is the fallback.
  */
-export function insertIntoComposer(text: string, from: DomElement): boolean {
+export function insertIntoComposer(text: string, from: DomElement, followUp = ""): boolean {
   const field = nearestComposer(from);
   if (!field) return false;
   const before = field.value;
@@ -248,7 +293,7 @@ export function insertIntoComposer(text: string, from: DomElement): boolean {
   const tail = before.slice(end);
   const lead = !head || head.endsWith("\n\n") ? "" : head.endsWith("\n") ? "\n" : "\n\n";
   // The caret lands on its own paragraph after the quote; text after the caret moves down a paragraph.
-  const typed = lead + toBlockquote(text) + "\n\n";
+  const typed = lead + toBlockquote(text) + "\n\n" + followUp;
   const rest = !tail || tail.startsWith("\n\n") ? "" : tail.startsWith("\n") ? "\n" : "\n\n";
   const insert = typed + rest;
   const next = head + insert + tail;
@@ -286,6 +331,12 @@ function keepFocus(field: DomField, caret: number): void {
   }
 }
 
+function isEditable(element: unknown): boolean {
+  const target = element as DomElement | null;
+  if (!target?.tagName) return false;
+  return /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.closest('[contenteditable=""], [contenteditable="true"]') !== null;
+}
+
 function readSelection(): Picked | null {
   const selection = document.getSelection();
   if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
@@ -313,11 +364,7 @@ function agentIdOf(element: DomElement): string | null {
   return null;
 }
 
-function renderBar(
-  source: DomElement,
-  items: readonly { label: string; run(): Promise<void> }[],
-  hide: () => void,
-): DomElement {
+function renderBar(source: DomElement, items: readonly BarItem[], hide: () => void): DomElement {
   const colors = paletteOf(source);
   const bar = document.createElement("div");
   bar.setAttribute("role", "toolbar");
@@ -340,9 +387,21 @@ function renderBar(
     whiteSpace: "nowrap",
   });
   for (const item of items) {
+    if (item.divide) {
+      const divider = document.createElement("div");
+      Object.assign(divider.style, { width: "1px", margin: "4px 3px", background: colors.border });
+      bar.appendChild(divider);
+    }
     const button = document.createElement("div");
     button.setAttribute("role", "button");
+    button.setAttribute("aria-label", item.key ? `${item.label}（${item.key.toUpperCase()}）` : item.label);
     button.textContent = item.label;
+    if (item.key) {
+      const hint = document.createElement("span");
+      hint.textContent = item.key.toUpperCase();
+      Object.assign(hint.style, { marginLeft: "5px", fontSize: "11px", opacity: "0.5" });
+      button.appendChild(hint);
+    }
     Object.assign(button.style, { padding: "4px 10px", borderRadius: "6px", cursor: "pointer" });
     button.addEventListener("mouseenter", () => void (button.style.background = colors.hover));
     button.addEventListener("mouseleave", () => void (button.style.background = "transparent"));
