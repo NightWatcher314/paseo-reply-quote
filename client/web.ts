@@ -151,8 +151,9 @@ export function installSelectionQuote(handlers: SelectionQuoteHandlers): () => v
       {
         label: "引用",
         run: async () => {
+          // No removeAllRanges here: focusing the composer already moved the selection into it, and
+          // clearing the document selection then would also clear the composer's caret.
           if (insertIntoComposer(picked.text, picked.message) || (await handlers.quote(picked.text, picked.agentId))) {
-            document.getSelection()?.removeAllRanges();
             notify("已引用到输入框");
           } else {
             await handlers.copy(picked.text);
