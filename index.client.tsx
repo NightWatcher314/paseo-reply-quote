@@ -12,7 +12,7 @@ interface AgentLike {
 }
 
 export default function contribute(client: PluginClientContext) {
-  // Web and desktop quote from the right-click menu on selected chat text. Phones and tablets
+  // Web and desktop quote from a bar that pops up over selected chat text. Phones and tablets
   // cannot extend the system selection menu, so they get the composer pill instead.
   if (Platform.OS === "web") {
     return installSelectionQuote({

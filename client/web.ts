@@ -6,10 +6,14 @@ interface DomRect {
   readonly top: number;
   readonly right: number;
   readonly bottom: number;
+  readonly width: number;
+  readonly height: number;
 }
 interface DomElement {
   readonly parentElement: DomElement | null;
   readonly style: Record<string, string>;
+  readonly offsetWidth: number;
+  readonly offsetHeight: number;
   textContent: string | null;
   closest(selector: string): DomElement | null;
   querySelector(selector: string): DomElement | null;
@@ -24,45 +28,51 @@ interface DomNode {
   readonly nodeType: number;
   readonly parentElement: DomElement | null;
 }
+interface DomRange {
+  getBoundingClientRect(): DomRect;
+}
 interface DomSelection {
   readonly isCollapsed: boolean;
   readonly rangeCount: number;
   readonly anchorNode: DomNode | null;
   readonly focusNode: DomNode | null;
+  getRangeAt(index: number): DomRange;
   toString(): string;
   removeAllRanges(): void;
 }
 interface DomEvent {
   readonly target: unknown;
-  readonly clientX: number;
-  readonly clientY: number;
+  readonly button?: number;
   readonly key?: string;
   readonly shiftKey?: boolean;
-  readonly defaultPrevented: boolean;
   preventDefault(): void;
   stopPropagation(): void;
 }
+type DomListener = (event: DomEvent) => void;
 interface DomDocument {
   readonly body: DomElement;
   createElement(tag: string): DomElement;
   getSelection(): DomSelection | null;
-  addEventListener(type: string, listener: (event: DomEvent) => void, capture?: boolean): void;
-  removeEventListener(type: string, listener: (event: DomEvent) => void, capture?: boolean): void;
+  addEventListener(type: string, listener: DomListener, capture?: boolean): void;
+  removeEventListener(type: string, listener: DomListener, capture?: boolean): void;
 }
 interface DomWindow {
   readonly innerWidth: number;
   readonly innerHeight: number;
   getComputedStyle(element: DomElement): { readonly color: string; readonly backgroundColor: string };
+  requestAnimationFrame(callback: () => void): number;
+  cancelAnimationFrame(handle: number): void;
   addEventListener(type: string, listener: () => void, capture?: boolean): void;
   removeEventListener(type: string, listener: () => void, capture?: boolean): void;
 }
 declare const document: DomDocument;
 declare const window: DomWindow;
 
-/** Chat text Paseo renders itself. Rows drawn by other plugins keep their own menus. */
+/** Chat text Paseo renders itself. Rows drawn by other plugins keep their own selection tools. */
 const MESSAGE_SELECTOR = '[data-testid="assistant-message"], [data-testid="user-message"]';
 const AGENT_TAB_SELECTOR = '[data-testid^="workspace-tab-agent_"][aria-selected="true"]';
 const AGENT_TAB_PREFIX = "workspace-tab-agent_";
+const GAP = 8;
 
 export interface SelectionQuoteHandlers {
   /** Puts the quote in the agent's composer; false when there is no composer to take it. */
@@ -70,42 +80,54 @@ export interface SelectionQuoteHandlers {
   copy(text: string): Promise<void>;
 }
 
+interface Picked {
+  readonly text: string;
+  readonly agentId: string | null;
+  readonly message: DomElement;
+  readonly range: DomRange;
+}
+
 /**
- * Web and desktop: right-clicking selected chat text opens a small menu with Quote and Copy in
- * place of the browser's menu. Shift+right-click keeps the browser's menu. Returns cleanup; a no-op
- * on iOS and Android.
+ * Web and desktop: selecting chat text shows a small bar above the selection with Quote and Copy.
+ * The bar follows the selection while the chat scrolls and goes away when the selection does.
+ * Returns cleanup; a no-op on iOS and Android.
  */
 export function installSelectionQuote(handlers: SelectionQuoteHandlers): () => void {
   if (Platform.OS !== "web" || typeof document === "undefined") return () => {};
 
-  let menu: DomElement | null = null;
+  let bar: DomElement | null = null;
+  let current: Picked | null = null;
+  let frame: number | null = null;
 
-  const closeMenu = () => {
-    menu?.remove();
-    menu = null;
-    document.removeEventListener("mousedown", onOutsideDown, true);
-    document.removeEventListener("keydown", onKeyDown, true);
-    window.removeEventListener("blur", closeMenu);
-    window.removeEventListener("resize", closeMenu);
+  const hide = () => {
+    bar?.remove();
+    bar = null;
+    current = null;
   };
 
-  const onOutsideDown = (event: DomEvent) => {
-    if (menu && !menu.contains(event.target)) closeMenu();
+  const place = () => {
+    frame = null;
+    if (!bar || !current) return;
+    const rect = current.range.getBoundingClientRect();
+    if (!rect.width && !rect.height) return hide();
+    const width = bar.offsetWidth;
+    const height = bar.offsetHeight;
+    const above = rect.top - height - GAP;
+    const top = above >= GAP ? above : rect.bottom + GAP;
+    const left = rect.left + rect.width / 2 - width / 2;
+    bar.style.left = `${Math.max(GAP, Math.min(left, window.innerWidth - width - GAP))}px`;
+    bar.style.top = `${Math.max(GAP, Math.min(top, window.innerHeight - height - GAP))}px`;
+    // Off screen after a scroll: keep the bar, but out of the way until the selection returns.
+    bar.style.visibility = rect.bottom < 0 || rect.top > window.innerHeight ? "hidden" : "visible";
   };
-  const onKeyDown = (event: DomEvent) => {
-    if (event.key === "Escape") {
-      event.stopPropagation();
-      closeMenu();
-    }
+  const schedulePlace = () => {
+    if (bar && frame === null) frame = window.requestAnimationFrame(place);
   };
 
-  const onContextMenu = (event: DomEvent) => {
-    if (event.defaultPrevented || event.shiftKey) return;
-    const picked = readSelection(event);
-    if (!picked) return;
-    event.preventDefault();
-    closeMenu();
-    menu = renderMenu(picked.message, event.clientX, event.clientY, [
+  const show = (picked: Picked) => {
+    hide();
+    current = picked;
+    bar = renderBar(picked.message, [
       {
         label: "引用",
         run: async () => {
@@ -125,65 +147,59 @@ export function installSelectionQuote(handlers: SelectionQuoteHandlers): () => v
           notify("已复制");
         },
       },
-    ], closeMenu);
-    document.addEventListener("mousedown", onOutsideDown, true);
-    document.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("blur", closeMenu);
-    window.addEventListener("resize", closeMenu);
+    ], hide);
+    place();
   };
 
-  // Bubble phase: a handler closer to the text (another plugin's own menu) runs first and wins.
-  document.addEventListener("contextmenu", onContextMenu);
+  // The selection settles after the mouse or key is released.
+  const check = () => {
+    setTimeout(() => {
+      const picked = readSelection();
+      if (picked) show(picked);
+      else hide();
+    }, 0);
+  };
+  const onMouseUp = (event: DomEvent) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    if (bar?.contains(event.target)) return;
+    check();
+  };
+  const onKeyUp = (event: DomEvent) => {
+    if (event.key === "Escape") return hide();
+    if (event.shiftKey || event.key === "Shift") check();
+  };
+  const onSelectionChange = () => {
+    if (!bar) return;
+    const selection = document.getSelection();
+    if (!selection || selection.isCollapsed) hide();
+  };
+
+  document.addEventListener("mouseup", onMouseUp);
+  document.addEventListener("keyup", onKeyUp);
+  document.addEventListener("selectionchange", onSelectionChange);
+  document.addEventListener("scroll", schedulePlace, true);
+  window.addEventListener("resize", schedulePlace);
   return () => {
-    document.removeEventListener("contextmenu", onContextMenu);
-    closeMenu();
+    document.removeEventListener("mouseup", onMouseUp);
+    document.removeEventListener("keyup", onKeyUp);
+    document.removeEventListener("selectionchange", onSelectionChange);
+    document.removeEventListener("scroll", schedulePlace, true);
+    window.removeEventListener("resize", schedulePlace);
+    if (frame !== null) window.cancelAnimationFrame(frame);
+    hide();
   };
 }
 
-let toast: DomElement | null = null;
-let toastTimer: ReturnType<typeof setTimeout> | undefined;
-
-function notify(message: string): void {
-  toast?.remove();
-  if (toastTimer !== undefined) clearTimeout(toastTimer);
-  const element = document.createElement("div");
-  element.setAttribute("role", "status");
-  element.textContent = message;
-  Object.assign(element.style, {
-    position: "fixed",
-    zIndex: "2147483000",
-    left: "50%",
-    bottom: "96px",
-    transform: "translateX(-50%)",
-    padding: "8px 14px",
-    borderRadius: "8px",
-    background: "rgba(20, 20, 20, 0.86)",
-    color: "#fff",
-    font: "13px/1.4 system-ui, -apple-system, sans-serif",
-    pointerEvents: "none",
-  });
-  document.body.appendChild(element);
-  toast = element;
-  toastTimer = setTimeout(() => {
-    element.remove();
-    if (toast === element) toast = null;
-  }, 1800);
-}
-
-function readSelection(event: DomEvent): { text: string; agentId: string | null; message: DomElement } | null {
+function readSelection(): Picked | null {
   const selection = document.getSelection();
   if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
   const text = selection.toString().trim();
   if (!text) return null;
+  // Both ends must sit in chat messages, so a drag that runs into the composer or sidebar is ignored.
   const anchor = messageOf(selection.anchorNode);
   const focus = messageOf(selection.focusNode);
-  const message = anchor ?? focus;
-  if (!message) return null;
-  // The click must land on chat text, not on some other part of the screen.
-  const target = event.target as DomNode | null;
-  const clicked = target && "closest" in (target as object) ? (target as unknown as DomElement) : target?.parentElement;
-  if (!clicked?.closest('[data-testid="agent-chat-scroll"]')) return null;
-  return { text, agentId: agentIdOf(message), message };
+  if (!anchor || !focus) return null;
+  return { text, agentId: agentIdOf(anchor), message: anchor, range: selection.getRangeAt(0) };
 }
 
 function messageOf(node: DomNode | null): DomElement | null {
@@ -201,56 +217,83 @@ function agentIdOf(element: DomElement): string | null {
   return null;
 }
 
-function renderMenu(
+function renderBar(
   source: DomElement,
-  x: number,
-  y: number,
   items: readonly { label: string; run(): Promise<void> }[],
-  close: () => void,
+  hide: () => void,
 ): DomElement {
   const colors = paletteOf(source);
-  const menu = document.createElement("div");
-  menu.setAttribute("role", "menu");
-  menu.setAttribute("data-testid", "reply-quote-menu");
-  Object.assign(menu.style, {
+  const bar = document.createElement("div");
+  bar.setAttribute("role", "toolbar");
+  bar.setAttribute("data-testid", "reply-quote-bar");
+  Object.assign(bar.style, {
     position: "fixed",
     zIndex: "2147483000",
-    minWidth: "132px",
-    padding: "4px",
+    left: "0px",
+    top: "0px",
+    display: "flex",
+    gap: "2px",
+    padding: "3px",
     borderRadius: "8px",
     border: `1px solid ${colors.border}`,
     background: colors.background,
     color: colors.foreground,
-    boxShadow: "0 8px 24px rgba(0, 0, 0, 0.18)",
+    boxShadow: "0 6px 18px rgba(0, 0, 0, 0.16)",
     font: "13px/1.4 system-ui, -apple-system, sans-serif",
     userSelect: "none",
+    whiteSpace: "nowrap",
   });
   for (const item of items) {
-    const row = document.createElement("div");
-    row.setAttribute("role", "menuitem");
-    row.textContent = item.label;
-    Object.assign(row.style, { padding: "6px 12px", borderRadius: "6px", cursor: "pointer" });
-    row.addEventListener("mouseenter", () => void (row.style.background = colors.hover));
-    row.addEventListener("mouseleave", () => void (row.style.background = "transparent"));
-    // Run on mousedown so the selection is still there when the action reads it.
-    row.addEventListener("mousedown", (event) => {
+    const button = document.createElement("div");
+    button.setAttribute("role", "button");
+    button.textContent = item.label;
+    Object.assign(button.style, { padding: "4px 10px", borderRadius: "6px", cursor: "pointer" });
+    button.addEventListener("mouseenter", () => void (button.style.background = colors.hover));
+    button.addEventListener("mouseleave", () => void (button.style.background = "transparent"));
+    // Act on mousedown and cancel it, so pressing the bar does not clear the selection first.
+    button.addEventListener("mousedown", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      close();
+      hide();
       void item.run();
     });
-    menu.appendChild(row);
+    bar.appendChild(button);
   }
-  document.body.appendChild(menu);
-  // Keep the menu on screen.
-  const width = 140;
-  const height = items.length * 32 + 10;
-  menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - width - 4))}px`;
-  menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - height - 4))}px`;
-  return menu;
+  document.body.appendChild(bar);
+  return bar;
 }
 
-/** Colors taken from the chat itself, so the menu follows light and dark themes. */
+let toast: DomElement | null = null;
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+function notify(message: string): void {
+  toast?.remove();
+  if (toastTimer !== undefined) clearTimeout(toastTimer);
+  const element = document.createElement("div");
+  element.setAttribute("role", "status");
+  element.textContent = message;
+  Object.assign(element.style, {
+    position: "fixed",
+    zIndex: "2147483000",
+    left: "50%",
+    top: "56px",
+    transform: "translateX(-50%)",
+    padding: "8px 14px",
+    borderRadius: "8px",
+    background: "rgba(20, 20, 20, 0.86)",
+    color: "#fff",
+    font: "13px/1.4 system-ui, -apple-system, sans-serif",
+    pointerEvents: "none",
+  });
+  document.body.appendChild(element);
+  toast = element;
+  toastTimer = setTimeout(() => {
+    element.remove();
+    if (toast === element) toast = null;
+  }, 1800);
+}
+
+/** Colors taken from the chat itself, so the bar follows light and dark themes. */
 function paletteOf(source: DomElement) {
   const foreground = window.getComputedStyle(source).color || "rgb(30, 30, 30)";
   let background = "";
