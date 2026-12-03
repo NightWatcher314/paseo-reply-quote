@@ -47,6 +47,9 @@ export const messages = defineTranslations({
       },
       settings: {
         title: "Follow-up phrases",
+        desktop: "Desktop",
+        desktopPill: "Show quote pill on desktop",
+        desktopPillHint: "Show the quote pill above the composer on desktop and web too",
         intro:
           "Write your own prompts to send with a quote, such as a question you often ask. Each phrase becomes a button next to Quote and Copy: it inserts the quote, then your text below it, ready to edit before sending. Add up to 9. On desktop, press Q to quote or 1–9 to quote with a phrase. On phones, pick a phrase at the bottom of the quote sheet.",
         readFailed: "Could not read settings: {{error}}",
@@ -119,6 +122,9 @@ export const messages = defineTranslations({
       },
       settings: {
         title: "追问短语",
+        desktop: "桌面端",
+        desktopPill: "在桌面端显示引用胶囊",
+        desktopPillHint: "桌面端和网页端的输入框上方也显示引用胶囊",
         intro:
           "在这里写你自己常用的追问，比如经常问的一句话。每个短语都会变成「引用」「复制」旁边的一个按钮：先插入引用，再在下面接上你写的话，可以接着改再发送。最多 9 个。桌面端按 Q 引用，按 1–9 用对应的短语引用；手机端在引用弹层底部选用。",
         readFailed: "读取设置失败：{{error}}",

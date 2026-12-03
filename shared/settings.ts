@@ -18,6 +18,7 @@ export const quoteSettings = defineSettings({
   schema: z.object({
     // Unset until the user saves their own; the client then shows defaults in the app's language.
     followUps: z.array(FollowUpSchema).max(MAX_FOLLOW_UPS).optional(),
+    showPillOnDesktop: z.boolean().default(false),
   }),
 });
 

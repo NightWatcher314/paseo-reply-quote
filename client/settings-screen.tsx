@@ -1,6 +1,13 @@
 import { useSettings, useTranslation, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { Loading, SettingsAction, SettingsCard, SettingsInput, SettingsSection } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState } from "react";
+import {
+  Loading,
+  SettingsAction,
+  SettingsCard,
+  SettingsInput,
+  SettingsSection,
+  SettingsSwitch,
+} from "@getpaseo/plugin/client/ui";
+import { useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { MAX_FOLLOW_UPS, quoteSettings, type FollowUp } from "../shared/settings";
 import { defaultFollowUps, messages } from "./i18n";
@@ -11,18 +18,27 @@ interface Draft {
   readonly followUps: readonly FollowUp[];
 }
 
+export interface FollowUpSettingsProps extends PluginSurfaceProps {
+  onDesktopPillChange?(enabled: boolean): void;
+}
+
 /** Settings → Plugins → Follow-up phrases: the buttons that insert a quote followed by a line. */
-export function FollowUpSettings({ theme }: PluginSurfaceProps) {
+export function FollowUpSettings({ theme, onDesktopPillChange }: FollowUpSettingsProps) {
   const { t } = useTranslation(messages);
   const settings = useSettings(quoteSettings);
   const [draft, setDraft] = useState<Draft | null>(null);
   // Inputs keep their own text; a new generation remounts them after a reset or reload.
   const [generation, setGeneration] = useState(0);
   const [saved, setSaved] = useState(false);
+  const syncRevision = useRef(false);
 
   useEffect(() => {
-    if (settings.status === "ready" && draft === null) {
+    if (settings.status !== "ready") return;
+    if (draft === null) {
       setDraft({ revision: settings.revision, followUps: settings.values.followUps ?? defaultFollowUps(t) });
+    } else if (syncRevision.current && settings.revision !== draft.revision) {
+      syncRevision.current = false;
+      setDraft({ ...draft, revision: settings.revision });
     }
   }, [settings, draft, t]);
 
@@ -38,7 +54,12 @@ export function FollowUpSettings({ theme }: PluginSurfaceProps) {
             label={t("settings.invalid")}
             hint={String(settings.error)}
             actionLabel={t("settings.restore")}
-            onPress={() => void settings.reset().then(() => setDraft(null))}
+            onPress={() =>
+              void settings.reset().then((ok) => {
+                if (ok) onDesktopPillChange?.(false);
+                setDraft(null);
+              })
+            }
           />
         </SettingsCard>
       </SettingsSection>
@@ -46,6 +67,14 @@ export function FollowUpSettings({ theme }: PluginSurfaceProps) {
   }
   if (!draft) return <Loading />;
 
+  const toggleDesktopPill = async (showPillOnDesktop: boolean) => {
+    syncRevision.current = true;
+    if (await settings.save({ ...settings.values, showPillOnDesktop }, settings.revision)) {
+      onDesktopPillChange?.(showPillOnDesktop);
+    } else {
+      syncRevision.current = false;
+    }
+  };
   const update = (index: number, patch: Partial<FollowUp>) => {
     setSaved(false);
     setDraft({
@@ -73,7 +102,7 @@ export function FollowUpSettings({ theme }: PluginSurfaceProps) {
       .filter((followUp) => followUp.label || followUp.text);
     const incomplete = followUps.some((followUp) => !followUp.label || !followUp.text);
     if (incomplete) return;
-    if (await settings.save({ followUps }, draft.revision)) {
+    if (await settings.save({ ...settings.values, followUps }, draft.revision)) {
       setDraft(null);
       setGeneration((value) => value + 1);
       setSaved(true);
@@ -91,6 +120,17 @@ export function FollowUpSettings({ theme }: PluginSurfaceProps) {
 
   return (
     <View style={{ gap: 16 }}>
+      <SettingsSection title={t("settings.desktop")}>
+        <SettingsCard>
+          <SettingsSwitch
+            label={t("settings.desktopPill")}
+            hint={t("settings.desktopPillHint")}
+            value={settings.values.showPillOnDesktop}
+            disabled={settings.saving}
+            onValueChange={(value) => void toggleDesktopPill(value)}
+          />
+        </SettingsCard>
+      </SettingsSection>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13, lineHeight: 19 }}>
         {t("settings.intro")}
       </Text>

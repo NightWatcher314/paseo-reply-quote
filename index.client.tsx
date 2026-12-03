@@ -1,5 +1,5 @@
 import { settingsRpc } from "@getpaseo/plugin";
-import type { PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
+import type { PluginButtonRegistration, PluginClientContext, PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { copyText } from "@getpaseo/plugin/client/ui";
 import { Platform } from "react-native";
 import { defaultFollowUps, messages } from "./client/i18n";
@@ -16,22 +16,41 @@ interface AgentLike {
 }
 
 export default function contribute(client: PluginClientContext) {
+  let stopped = false;
+  let removeDesktopPills: (() => void) | null = null;
+  const setDesktopPill = (enabled: boolean) => {
+    if (stopped || enabled === !!removeDesktopPills) return;
+    if (enabled) {
+      removeDesktopPills = contributePills(client);
+    } else {
+      removeDesktopPills?.();
+      removeDesktopPills = null;
+    }
+  };
+
+  const SettingsScreen = (props: PluginSurfaceProps) => (
+    <FollowUpSettings {...props} onDesktopPillChange={Platform.OS === "web" ? setDesktopPill : undefined} />
+  );
   const removeSettings = client.addSettingsScreen({
     id: "follow-ups",
     title: messages.message("settings.title"),
     icon: "TextQuote",
-    Component: FollowUpSettings,
+    Component: SettingsScreen,
   });
-  // Web and desktop quote from a bar that pops up over selected chat text. Phones and tablets
-  // cannot extend the system selection menu, so they get the composer pill instead.
-  const removeQuoting = Platform.OS === "web" ? contributeSelectionBar(client) : contributePills(client);
+  // Web and desktop quote from a bar that pops up over selected chat text, and can optionally
+  // enable the composer pill from settings. Phones and tablets always use the composer pill.
+  const removeQuoting =
+    Platform.OS === "web" ? contributeSelectionBar(client, setDesktopPill) : contributePills(client);
   return () => {
+    stopped = true;
+    removeDesktopPills?.();
+    removeDesktopPills = null;
     removeQuoting();
     removeSettings();
   };
 }
 
-function contributeSelectionBar(client: PluginClientContext) {
+function contributeSelectionBar(client: PluginClientContext, setDesktopPill: (enabled: boolean) => void) {
   // The bar is plain DOM outside React, so it keeps the last phrases read and rereads them each
   // time it opens; an edit shows up from the next selection on. Null means the user never saved
   // any, so the defaults follow the app's language.
@@ -46,7 +65,9 @@ function contributeSelectionBar(client: PluginClientContext) {
       .then((result) => {
         if (result.status !== "ready") return;
         const parsed = quoteSettings.schema.safeParse(result.values);
-        if (parsed.success) saved = parsed.data.followUps ?? null;
+        if (!parsed.success) return;
+        saved = parsed.data.followUps ?? null;
+        setDesktopPill(parsed.data.showPillOnDesktop);
       })
       .catch(() => {
         // Keep the phrases already loaded.
