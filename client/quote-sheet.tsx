@@ -5,9 +5,9 @@ import {
   useTranslation,
   type PluginButtonContentProps,
 } from "@getpaseo/plugin/client";
-import { Loading, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { Loading, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, Text, View, useWindowDimensions, type ScrollView as NativeScrollView } from "react-native";
 import { quoteSettings, usableFollowUps } from "../shared/settings";
 import { displayText, joinBlocks, splitSentences, type QuoteBlock } from "./blocks";
 import { defaultFollowUps, messages } from "./i18n";
@@ -193,47 +193,64 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     [draft, selectedBlocks, composer, close, toast, t],
   );
 
+  const { height: windowHeight } = useWindowDimensions();
+  const scrollRef = useRef<NativeScrollView>(null);
+  const scrolledKey = useRef<string | null>(null);
   const colors = theme.colors;
   const count = selectedBlocks.length;
   const canInsert = draft !== null ? !!draft.trim() : count > 0;
-  const width = layout.compact ? undefined : 460;
-
-  const actions = (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6 }}>
-      <Text style={{ flex: 1, color: colors.foregroundMuted, fontSize: 13 }}>
-        {draft !== null
-          ? t("sheet.editing")
-          : granularity === "sentence"
-            ? count
-              ? t("sheet.pickedSentences", { count })
-              : t("sheet.pickSentences")
-            : count
-              ? t("sheet.pickedParagraphs", { count })
-              : t("sheet.pickParagraphs")}
-      </Text>
-      {draft === null ? (
-        <SmallButton theme={theme} label={t("sheet.edit")} disabled={!count} onPress={() => setDraft(joinBlocks(selectedBlocks))} />
-      ) : (
-        <SmallButton theme={theme} label={t("sheet.back")} onPress={() => setDraft(null)} />
-      )}
-      <SmallButton theme={theme} label={t("sheet.insert")} primary disabled={!canInsert} onPress={() => void insert()} />
-    </View>
-  );
+  // Paseo's PluginPopoverSurface caps wide popovers at 420px (396px inside 12px padding).
+  const sheetStyle = { width: layout.compact ? ("100%" as const) : 388, maxWidth: "100%" as const };
+  const listMaxHeight = layout.compact ? Math.round(windowHeight * 0.48) : 232;
 
   const followUpRow = followUps.length ? (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, paddingVertical: 6 }}>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("sheet.followUpPrefix")}</Text>
       {followUps.map((followUp) => (
         <SmallButton
           key={followUp.label}
           theme={theme}
           label={followUp.label}
+          pill
           disabled={!canInsert}
           onPress={() => void insert(followUp.text)}
         />
       ))}
     </View>
   ) : null;
+
+  const footer = (
+    <View style={{ borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 8, gap: 8 }}>
+      {followUpRow}
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Text
+          numberOfLines={1}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            color: count > 0 || draft !== null ? colors.foreground : colors.foregroundMuted,
+            fontSize: 12,
+          }}
+        >
+          {draft !== null
+            ? t("sheet.editing")
+            : granularity === "sentence"
+              ? count
+                ? t("sheet.pickedSentences", { count })
+                : t("sheet.pickSentences")
+              : count
+                ? t("sheet.pickedParagraphs", { count })
+                : t("sheet.pickParagraphs")}
+        </Text>
+        {draft === null ? (
+          <SmallButton theme={theme} label={t("sheet.edit")} disabled={!count} onPress={() => setDraft(joinBlocks(selectedBlocks))} />
+        ) : (
+          <SmallButton theme={theme} label={t("sheet.back")} onPress={() => setDraft(null)} />
+        )}
+        <SmallButton theme={theme} label={t("sheet.insert")} primary disabled={!canInsert} onPress={() => void insert()} />
+      </View>
+    </View>
+  );
 
   if (error) {
     return <Text style={{ color: colors.statusDanger, padding: 4 }}>{t("sheet.loadFailed", { error })}</Text>;
@@ -242,8 +259,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
 
   if (draft !== null) {
     return (
-      <View style={{ minWidth: width }}>
-        {actions}
+      <View style={[sheetStyle, { gap: 10 }]}>
         <TextInput
           value={draft}
           onChangeText={setDraft}
@@ -251,17 +267,18 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           autoFocus
           textAlignVertical="top"
           style={{
-            minHeight: 200,
+            height: layout.compact ? 220 : 196,
             color: colors.foreground,
             backgroundColor: colors.surface1,
             borderColor: colors.border,
             borderWidth: 1,
             borderRadius: 8,
             padding: 10,
-            fontSize: 14,
+            fontSize: 13,
+            lineHeight: 19,
           }}
         />
-        {followUpRow}
+        {footer}
       </View>
     );
   }
@@ -273,7 +290,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   const reply = state.replies[state.replies.length - 1 - page];
   if (!reply) return null;
   const stepsOpen = expanded.has(reply.key);
-  const visibleMessages = stepsOpen ? [reply.final, ...reply.steps] : [reply.final];
+  const visibleMessages = stepsOpen ? [...reply.steps, reply.final] : [reply.final];
   const visibleUnits = visibleMessages.flatMap((message) => unitsOf(message));
   const allPicked = visibleUnits.length > 0 && visibleUnits.every((unit) => selected.has(unit.key));
 
@@ -289,71 +306,78 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     ));
 
   const canGoOlder = page + 1 < state.replies.length || state.hasOlder;
-  const nav = (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6 }}>
-      <SmallButton
-        theme={theme}
-        label={loadingOlder ? t("sheet.loading") : t("sheet.older")}
-        disabled={!canGoOlder || loadingOlder}
-        onPress={() => void goOlder()}
-      />
-      <View style={{ flex: 1, alignItems: "center" }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
-          {page === 0 ? t("sheet.latest") : t("sheet.turnsBack", { count: page })} · {formatTime(reply.timestamp)}
-        </Text>
-        {reply.question ? (
-          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12, maxWidth: "100%" }}>
-            {t("sheet.youAsked", { question: oneLine(reply.question) })}
+  const header = (
+    <View style={{ borderBottomWidth: 1, borderBottomColor: colors.border, paddingBottom: 8, gap: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+        <SmallButton
+          theme={theme}
+          label={loadingOlder ? t("sheet.loading") : t("sheet.older")}
+          compact
+          disabled={!canGoOlder || loadingOlder}
+          onPress={() => void goOlder()}
+        />
+        <View style={{ flex: 1, minWidth: 0, alignItems: "center" }}>
+          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12, fontWeight: "500" }}>
+            {page === 0 ? t("sheet.latest") : t("sheet.turnsBack", { count: page })} · {formatTime(reply.timestamp)}
           </Text>
-        ) : null}
+          {reply.question ? (
+            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11, maxWidth: "100%" }}>
+              {t("sheet.youAsked", { question: oneLine(reply.question) })}
+            </Text>
+          ) : null}
+        </View>
+        <SmallButton theme={theme} label={t("sheet.newer")} compact disabled={page === 0} onPress={() => setPage(page - 1)} />
       </View>
-      <SmallButton theme={theme} label={t("sheet.newer")} disabled={page === 0} onPress={() => setPage(page - 1)} />
-    </View>
-  );
-
-  const tools = (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4 }}>
-      <Segmented
-        theme={theme}
-        value={granularity}
-        options={[
-          { value: "paragraph", label: t("sheet.paragraphs") },
-          { value: "sentence", label: t("sheet.sentences") },
-        ]}
-        onChange={switchGranularity}
-      />
-      <View style={{ flex: 1 }} />
-      <SmallButton
-        theme={theme}
-        label={allPicked ? t("sheet.clearTurn") : t("sheet.selectTurn")}
-        onPress={() =>
-          setSelected((current) => {
-            const next = new Set(current);
-            for (const unit of visibleUnits) {
-              if (allPicked) next.delete(unit.key);
-              else next.add(unit.key);
-            }
-            return next;
-          })
-        }
-      />
-      <SmallButton theme={theme} label={t("sheet.clear")} disabled={!count} onPress={() => setSelected(new Set())} />
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Segmented
+          theme={theme}
+          value={granularity}
+          options={[
+            { value: "paragraph", label: t("sheet.paragraphs") },
+            { value: "sentence", label: t("sheet.sentences") },
+          ]}
+          onChange={switchGranularity}
+        />
+        <View style={{ flex: 1 }} />
+        <GhostButton
+          theme={theme}
+          label={allPicked ? t("sheet.clearTurn") : t("sheet.selectTurn")}
+          onPress={() =>
+            setSelected((current) => {
+              const next = new Set(current);
+              for (const unit of visibleUnits) {
+                if (allPicked) next.delete(unit.key);
+                else next.add(unit.key);
+              }
+              return next;
+            })
+          }
+        />
+        <GhostButton theme={theme} label={t("sheet.clear")} disabled={!count} onPress={() => setSelected(new Set())} />
+      </View>
     </View>
   );
 
   return (
-    <View style={{ minWidth: width, maxWidth: layout.compact ? undefined : 600 }}>
-      {actions}
-      {tools}
-      {nav}
-      <View style={{ marginTop: 4 }}>
-        {renderUnits(reply.final)}
+    <View style={sheetStyle}>
+      {header}
+      <ScrollView
+        key={reply.key}
+        ref={scrollRef}
+        style={{ maxHeight: listMaxHeight }}
+        contentContainerStyle={{ paddingVertical: 8, gap: 6 }}
+        onContentSizeChange={(_, contentHeight) => {
+          if (contentHeight <= 0 || scrolledKey.current === reply.key) return;
+          scrolledKey.current = reply.key;
+          scrollRef.current?.scrollToEnd({ animated: false });
+        }}
+      >
         {reply.steps.length ? (
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: stepsOpen }}
             onPress={() => toggleExpanded(reply.key)}
-            style={{ paddingVertical: 8 }}
+            style={{ paddingVertical: 4 }}
           >
             <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
               {stepsOpen ? t("sheet.hideSteps") : t("sheet.showSteps", { count: reply.steps.length })}
@@ -361,16 +385,17 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           </Pressable>
         ) : null}
         {stepsOpen ? (
-          <View style={{ marginTop: 4, paddingLeft: 8, borderLeftWidth: 2, borderLeftColor: colors.border }}>
+          <View style={{ gap: 6, paddingLeft: 8, borderLeftWidth: 2, borderLeftColor: colors.border }}>
             {reply.steps.map((message) => (
-              <View key={message.key}>{renderUnits(message)}</View>
+              <View key={message.key} style={{ gap: 6 }}>
+                {renderUnits(message)}
+              </View>
             ))}
           </View>
         ) : null}
-      </View>
-      {nav}
-      {actions}
-      {followUpRow}
+        {renderUnits(reply.final)}
+      </ScrollView>
+      {footer}
     </View>
   );
 }
@@ -399,7 +424,6 @@ function BlockRow({
         gap: 8,
         paddingVertical: 8,
         paddingHorizontal: 10,
-        marginBottom: 6,
         borderRadius: 8,
         borderWidth: 1,
         borderColor: selected ? colors.accent : colors.border,
@@ -408,10 +432,11 @@ function BlockRow({
     >
       <View
         style={{
-          width: 18,
-          height: 18,
-          marginTop: 1,
-          borderRadius: 9,
+          width: 16,
+          height: 16,
+          marginTop: 2,
+          flexShrink: 0,
+          borderRadius: 8,
           borderWidth: 1.5,
           borderColor: selected ? colors.accent : colors.foregroundMuted,
           backgroundColor: selected ? colors.accent : "transparent",
@@ -419,16 +444,17 @@ function BlockRow({
           justifyContent: "center",
         }}
       >
-        {selected ? <Text style={{ color: colors.accentForeground, fontSize: 11, lineHeight: 13 }}>✓</Text> : null}
+        {selected ? <Text style={{ color: colors.accentForeground, fontSize: 10, lineHeight: 12 }}>✓</Text> : null}
       </View>
       <Text
         // A picked block shows in full, so what goes into the quote can be read before inserting.
         numberOfLines={selected ? undefined : PREVIEW_LINES}
         style={{
           flex: 1,
+          minWidth: 0,
           color: colors.foreground,
-          fontSize: mono ? 12 : 14,
-          lineHeight: mono ? 17 : 20,
+          fontSize: mono ? 12 : 13,
+          lineHeight: mono ? 17 : 19,
           fontFamily: mono ? "monospace" : undefined,
           fontWeight: block.kind === "heading" ? "600" : undefined,
         }}
@@ -454,7 +480,7 @@ function Segmented<Value extends string>({
   return (
     <View
       accessibilityRole="radiogroup"
-      style={{ flexDirection: "row", borderRadius: 8, borderWidth: 1, borderColor: colors.border, overflow: "hidden" }}
+      style={{ flexDirection: "row", borderRadius: 7, borderWidth: 1, borderColor: colors.border, overflow: "hidden" }}
     >
       {options.map((option) => {
         const active = option.value === value;
@@ -465,9 +491,9 @@ function Segmented<Value extends string>({
             accessibilityState={{ checked: active }}
             aria-checked={active}
             onPress={() => onChange(option.value)}
-            style={{ paddingVertical: 7, paddingHorizontal: 12, backgroundColor: active ? colors.accent : colors.surface1 }}
+            style={{ paddingVertical: 4, paddingHorizontal: 10, backgroundColor: active ? colors.accent : colors.surface1 }}
           >
-            <Text style={{ color: active ? colors.accentForeground : colors.foreground, fontSize: 13, fontWeight: "500" }}>
+            <Text style={{ color: active ? colors.accentForeground : colors.foreground, fontSize: 12, fontWeight: "500" }}>
               {option.label}
             </Text>
           </Pressable>
@@ -481,12 +507,16 @@ function SmallButton({
   theme,
   label,
   primary,
+  compact,
+  pill,
   disabled,
   onPress,
 }: {
   theme: Theme;
   label: string;
   primary?: boolean;
+  compact?: boolean;
+  pill?: boolean;
   disabled?: boolean;
   onPress(): void;
 }) {
@@ -498,9 +528,10 @@ function SmallButton({
       disabled={disabled}
       onPress={onPress}
       style={{
-        paddingVertical: 7,
-        paddingHorizontal: 12,
-        borderRadius: 8,
+        paddingVertical: compact || pill ? 4 : 6,
+        paddingHorizontal: compact ? 8 : pill ? 10 : 12,
+        borderRadius: pill ? 999 : 7,
+        flexShrink: 0,
         alignSelf: "flex-start",
         opacity: disabled ? 0.45 : 1,
         backgroundColor: primary ? colors.accent : colors.surface2,
@@ -508,9 +539,34 @@ function SmallButton({
         borderColor: colors.border,
       }}
     >
-      <Text style={{ color: primary ? colors.accentForeground : colors.foreground, fontSize: 13, fontWeight: "500" }}>
+      <Text style={{ color: primary ? colors.accentForeground : colors.foreground, fontSize: compact || pill ? 12 : 13, fontWeight: "500" }}>
         {label}
       </Text>
+    </Pressable>
+  );
+}
+
+function GhostButton({
+  theme,
+  label,
+  disabled,
+  onPress,
+}: {
+  theme: Theme;
+  label: string;
+  disabled?: boolean;
+  onPress(): void;
+}) {
+  const colors = theme.colors;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      disabled={disabled}
+      onPress={onPress}
+      style={{ paddingVertical: 4, paddingHorizontal: 4, opacity: disabled ? 0.4 : 1 }}
+    >
+      <Text style={{ color: colors.foregroundMuted, fontSize: 12, fontWeight: "500" }}>{label}</Text>
     </Pressable>
   );
 }
