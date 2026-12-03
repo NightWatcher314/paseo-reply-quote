@@ -78,7 +78,6 @@ interface DomDocument {
 interface DomWindow {
   readonly innerWidth: number;
   readonly innerHeight: number;
-  getComputedStyle(element: DomElement): { readonly color: string; readonly backgroundColor: string };
   requestAnimationFrame(callback: () => void): number;
   cancelAnimationFrame(handle: number): void;
   addEventListener(type: string, listener: () => void, capture?: boolean): void;
@@ -201,7 +200,7 @@ export function installSelectionQuote(handlers: SelectionQuoteHandlers): () => v
         run: () => quote(picked, followUp.text),
       })),
     ];
-    bar = renderBar(picked.message, items, hide);
+    bar = renderBar(items, hide);
     place();
   };
 
@@ -368,8 +367,7 @@ function agentIdOf(element: DomElement): string | null {
   return null;
 }
 
-function renderBar(source: DomElement, items: readonly BarItem[], hide: () => void): DomElement {
-  const colors = paletteOf(source);
+function renderBar(items: readonly BarItem[], hide: () => void): DomElement {
   const bar = document.createElement("div");
   bar.setAttribute("role", "toolbar");
   bar.setAttribute("data-testid", "reply-quote-bar");
@@ -382,9 +380,9 @@ function renderBar(source: DomElement, items: readonly BarItem[], hide: () => vo
     gap: "2px",
     padding: "3px",
     borderRadius: "8px",
-    border: `1px solid ${colors.border}`,
-    background: colors.background,
-    color: colors.foreground,
+    border: "1px solid var(--colors-border-accent)",
+    background: "var(--colors-popover)",
+    color: "var(--colors-foreground)",
     boxShadow: "0 6px 18px rgba(0, 0, 0, 0.16)",
     font: "13px/1.4 system-ui, -apple-system, sans-serif",
     userSelect: "none",
@@ -393,7 +391,7 @@ function renderBar(source: DomElement, items: readonly BarItem[], hide: () => vo
   for (const item of items) {
     if (item.divide) {
       const divider = document.createElement("div");
-      Object.assign(divider.style, { width: "1px", margin: "4px 3px", background: colors.border });
+      Object.assign(divider.style, { width: "1px", margin: "4px 3px", background: "var(--colors-border-accent)" });
       bar.appendChild(divider);
     }
     const button = document.createElement("div");
@@ -403,11 +401,11 @@ function renderBar(source: DomElement, items: readonly BarItem[], hide: () => vo
     if (item.key) {
       const hint = document.createElement("span");
       hint.textContent = item.key.toUpperCase();
-      Object.assign(hint.style, { marginLeft: "5px", fontSize: "11px", opacity: "0.5" });
+      Object.assign(hint.style, { marginLeft: "5px", fontSize: "11px", color: "var(--colors-foreground-muted)" });
       button.appendChild(hint);
     }
     Object.assign(button.style, { padding: "4px 10px", borderRadius: "6px", cursor: "pointer" });
-    button.addEventListener("mouseenter", () => void (button.style.background = colors.hover));
+    button.addEventListener("mouseenter", () => void (button.style.background = "var(--colors-interaction-highlight)"));
     button.addEventListener("mouseleave", () => void (button.style.background = "transparent"));
     // Cancel mousedown so pressing the bar keeps the selection and focus where they are, then act on
     // click, once the press is over: acting on mousedown removed the bar under the pointer, and the
@@ -446,8 +444,10 @@ function notify(message: string): void {
     transform: "translateX(-50%)",
     padding: "8px 14px",
     borderRadius: "8px",
-    background: "rgba(20, 20, 20, 0.86)",
-    color: "#fff",
+    border: "1px solid var(--colors-border-accent)",
+    background: "var(--colors-popover)",
+    color: "var(--colors-foreground)",
+    boxShadow: "0 6px 18px rgba(0, 0, 0, 0.16)",
     font: "13px/1.4 system-ui, -apple-system, sans-serif",
     pointerEvents: "none",
   });
@@ -457,25 +457,4 @@ function notify(message: string): void {
     element.remove();
     if (toast === element) toast = null;
   }, 1800);
-}
-
-/** Colors taken from the chat itself, so the bar follows light and dark themes. */
-function paletteOf(source: DomElement) {
-  const foreground = window.getComputedStyle(source).color || "rgb(30, 30, 30)";
-  let background = "";
-  for (let element: DomElement | null = source; element && !background; element = element.parentElement) {
-    const value = window.getComputedStyle(element).backgroundColor;
-    if (value && value !== "transparent" && !/rgba\(.*,\s*0\)$/.test(value)) background = value;
-  }
-  return {
-    foreground,
-    background: background || "rgb(255, 255, 255)",
-    border: withAlpha(foreground, 0.16),
-    hover: withAlpha(foreground, 0.08),
-  };
-}
-
-function withAlpha(color: string, alpha: number): string {
-  const match = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(color);
-  return match ? `rgba(${match[1]}, ${match[2]}, ${match[3]}, ${alpha})` : `rgba(128, 128, 128, ${alpha})`;
 }
