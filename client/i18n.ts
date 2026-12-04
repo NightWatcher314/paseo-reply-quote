@@ -44,6 +44,7 @@ export const messages = defineTranslations({
         showSteps_one: "▸ Show {{count}} earlier message from this turn",
         showSteps_other: "▸ Show {{count}} earlier messages from this turn",
         hideSteps: "▾ Hide earlier messages from this turn",
+        selectedBadge: "Selected",
       },
       settings: {
         title: "Follow-up phrases",
@@ -119,6 +120,7 @@ export const messages = defineTranslations({
         youAsked: "你问：{{question}}",
         showSteps_other: "▸ 展开本轮过程消息（{{count}} 条）",
         hideSteps: "▾ 收起本轮过程消息",
+        selectedBadge: "已选",
       },
       settings: {
         title: "追问短语",

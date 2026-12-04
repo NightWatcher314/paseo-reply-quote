@@ -6,16 +6,18 @@ import {
   type PluginButtonContentProps,
 } from "@getpaseo/plugin/client";
 import { Loading, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View, useWindowDimensions, type ScrollView as NativeScrollView } from "react-native";
 import { quoteSettings, usableFollowUps } from "../shared/settings";
-import { displayText, joinBlocks, splitSentences, type QuoteBlock } from "./blocks";
+import { blockBody, displayText, joinBlocks, parseInline, splitSentences, type QuoteBlock } from "./blocks";
 import { defaultFollowUps, messages } from "./i18n";
 import { insertQuote } from "./insert";
 import { collectReplies, mergeOlder, type Reply, type ReplyMessage } from "./replies";
 
 const PAGE_LIMIT = 200;
 const PREVIEW_LINES = 8;
+const INDENT_STEP = 18;
+const MAX_INDENT_DEPTH = 3;
 
 type Theme = PluginButtonContentProps["theme"];
 type TimelinePage = Awaited<ReturnType<ReturnType<ReturnType<typeof usePaseo>["agents"]["ref"]>["timeline"]["refetch"]>>;
@@ -34,6 +36,22 @@ interface Unit {
   /** The key of the paragraph-level block the unit belongs to. */
   readonly paragraph: string;
   readonly block: QuoteBlock;
+}
+
+/** One structural Markdown block together with its sentence-level units. */
+interface BlockEntry {
+  readonly key: string;
+  readonly block: QuoteBlock;
+  readonly sentences: readonly Unit[];
+}
+
+interface SheetPalette {
+  readonly accentSoft: string;
+  readonly accentHighlight: string;
+  readonly accentBorder: string;
+  readonly accentBadgeBg: string;
+  readonly pressBg: string;
+  readonly guideColor: string;
 }
 
 export function QuoteSheet(props: PluginButtonContentProps) {
@@ -108,28 +126,35 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     }
   }, [state, page, loadingOlder, fetchPage, toast, t]);
 
-  // Every message's pickable units in both granularities, keyed by message.
-  const units = useMemo(() => {
-    const byMessage = new Map<string, { paragraph: Unit[]; sentence: Unit[] }>();
+  // Every message's structural entries and pickable units in both granularities.
+  const messageData = useMemo(() => {
+    const byMessage = new Map<string, { entries: BlockEntry[]; paragraph: Unit[]; sentence: Unit[] }>();
     for (const reply of state?.replies ?? []) {
       for (const message of [...reply.steps, reply.final]) {
+        const entries: BlockEntry[] = [];
         const paragraph: Unit[] = [];
         const sentence: Unit[] = [];
         message.blocks.forEach((block, index) => {
           const key = `${message.key}:${index}`;
-          paragraph.push({ key, paragraph: key, block });
+          const paraUnit: Unit = { key, paragraph: key, block };
+          paragraph.push(paraUnit);
           const parts = splitSentences(block, key);
-          if (parts.length === 1) sentence.push({ key, paragraph: key, block });
-          else parts.forEach((part, at) => sentence.push({ key: `${key}.${at}`, paragraph: key, block: part }));
+          const sentUnits: Unit[] =
+            parts.length === 1
+              ? [paraUnit]
+              : parts.map((part, at) => ({ key: `${key}.${at}`, paragraph: key, block: part }));
+          sentence.push(...sentUnits);
+          entries.push({ key, block, sentences: sentUnits });
         });
-        byMessage.set(message.key, { paragraph, sentence });
+        byMessage.set(message.key, { entries, paragraph, sentence });
       }
     }
     return byMessage;
   }, [state]);
+
   const unitsOf = useCallback(
-    (message: ReplyMessage, level: Granularity = granularity) => units.get(message.key)?.[level] ?? [],
-    [units, granularity],
+    (message: ReplyMessage, level: Granularity = granularity) => messageData.get(message.key)?.[level] ?? [],
+    [messageData, granularity],
   );
 
   const selectedBlocks = useMemo(() => {
@@ -157,7 +182,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
       if (level === granularity) return;
       setSelected((current) => {
         const next = new Set<string>();
-        for (const byLevel of units.values()) {
+        for (const byLevel of messageData.values()) {
           const from = byLevel[granularity];
           const to = byLevel[level];
           const paragraphs = new Set(from.filter((unit) => current.has(unit.key)).map((unit) => unit.paragraph));
@@ -167,7 +192,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
       });
       setGranularity(level);
     },
-    [granularity, units],
+    [granularity, messageData],
   );
 
   const toggleExpanded = useCallback((key: string) => {
@@ -197,6 +222,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   const scrollRef = useRef<NativeScrollView>(null);
   const scrolledKey = useRef<string | null>(null);
   const colors = theme.colors;
+  const palette = useMemo(() => deriveSheetPalette(colors), [colors]);
   const count = selectedBlocks.length;
   const canInsert = draft !== null ? !!draft.trim() : count > 0;
   // Paseo's PluginPopoverSurface caps wide popovers at 420px (396px inside 12px padding).
@@ -230,6 +256,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             minWidth: 0,
             color: count > 0 || draft !== null ? colors.foreground : colors.foregroundMuted,
             fontSize: 12,
+            fontWeight: count > 0 || draft !== null ? "500" : undefined,
           }}
         >
           {draft !== null
@@ -294,14 +321,17 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   const visibleUnits = visibleMessages.flatMap((message) => unitsOf(message));
   const allPicked = visibleUnits.length > 0 && visibleUnits.every((unit) => selected.has(unit.key));
 
-  const renderUnits = (message: ReplyMessage) =>
-    unitsOf(message).map((unit) => (
-      <BlockRow
-        key={unit.key}
+  const renderMessage = (message: ReplyMessage) =>
+    (messageData.get(message.key)?.entries ?? []).map((entry) => (
+      <DocBlockView
+        key={entry.key}
         theme={theme}
-        block={unit.block}
-        selected={selected.has(unit.key)}
-        onPress={() => toggle(unit.key)}
+        palette={palette}
+        entry={entry}
+        granularity={granularity}
+        selected={selected}
+        selectedBadge={t("sheet.selectedBadge")}
+        onToggle={toggle}
       />
     ));
 
@@ -317,7 +347,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           onPress={() => void goOlder()}
         />
         <View style={{ flex: 1, minWidth: 0, alignItems: "center" }}>
-          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12, fontWeight: "500" }}>
+          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>
             {page === 0 ? t("sheet.latest") : t("sheet.turnsBack", { count: page })} · {formatTime(reply.timestamp)}
           </Text>
           {reply.question ? (
@@ -365,7 +395,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         key={reply.key}
         ref={scrollRef}
         style={{ maxHeight: listMaxHeight }}
-        contentContainerStyle={{ paddingVertical: 8, gap: 6 }}
+        contentContainerStyle={{ paddingVertical: 8, gap: 2 }}
         onContentSizeChange={(_, contentHeight) => {
           if (contentHeight <= 0 || scrolledKey.current === reply.key) return;
           scrolledKey.current = reply.key;
@@ -377,7 +407,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             accessibilityRole="button"
             accessibilityState={{ expanded: stepsOpen }}
             onPress={() => toggleExpanded(reply.key)}
-            style={{ paddingVertical: 4 }}
+            style={{ paddingVertical: 4, paddingHorizontal: 2 }}
           >
             <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
               {stepsOpen ? t("sheet.hideSteps") : t("sheet.showSteps", { count: reply.steps.length })}
@@ -385,83 +415,533 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           </Pressable>
         ) : null}
         {stepsOpen ? (
-          <View style={{ gap: 6, paddingLeft: 8, borderLeftWidth: 2, borderLeftColor: colors.border }}>
+          <View style={{ gap: 2, paddingLeft: 8, marginBottom: 4, borderLeftWidth: 2, borderLeftColor: colors.border }}>
             {reply.steps.map((message) => (
-              <View key={message.key} style={{ gap: 6 }}>
-                {renderUnits(message)}
+              <View key={message.key} style={{ gap: 2 }}>
+                {renderMessage(message)}
               </View>
             ))}
           </View>
         ) : null}
-        {renderUnits(reply.final)}
+        {renderMessage(reply.final)}
       </ScrollView>
       {footer}
     </View>
   );
 }
 
-function BlockRow({
+/**
+ * Renders one Markdown block in a document flow without checkboxes or idle card borders:
+ * - Paragraph mode (and whole-block items like headings, code, tables): tap highlights the block
+ *   with a 3px left accent quote-bar and a soft tinted surface.
+ * - Sentence mode (for prose, list items, and blockquotes): preserves the exact paragraph and
+ *   nested list structure and highlights tapped sentences inline like a highlighter pen.
+ */
+function DocBlockView({
   theme,
-  block,
+  palette,
+  entry,
+  granularity,
   selected,
-  onPress,
+  selectedBadge,
+  onToggle,
 }: {
   theme: Theme;
-  block: QuoteBlock;
-  selected: boolean;
-  onPress(): void;
+  palette: SheetPalette;
+  entry: BlockEntry;
+  granularity: Granularity;
+  selected: ReadonlySet<string>;
+  selectedBadge: string;
+  onToggle(key: string): void;
 }) {
   const colors = theme.colors;
-  const mono = block.kind === "code" || block.kind === "table";
+  const { block, sentences } = entry;
+  const isSentenceFlow =
+    granularity === "sentence" && (block.kind === "text" || block.kind === "list" || block.kind === "quote");
+
+  if (block.kind === "code") {
+    const picked = selected.has(entry.key);
+    return (
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: picked }}
+        aria-checked={picked}
+        onPress={() => onToggle(entry.key)}
+        style={({ pressed }) => ({
+          position: "relative",
+          marginVertical: 4,
+          paddingVertical: 8,
+          paddingHorizontal: 10,
+          paddingLeft: 12,
+          borderRadius: 9,
+          borderWidth: 1,
+          borderColor: picked ? palette.accentBorder : colors.border,
+          backgroundColor: picked ? palette.accentSoft : pressed ? palette.pressBg : colors.surface1,
+        })}
+      >
+        {picked ? <AccentBar color={colors.accent} /> : null}
+        {block.lang || picked ? (
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
+            <Text
+              style={{
+                color: colors.foregroundMuted,
+                fontSize: 10.5,
+                fontWeight: "600",
+                fontFamily: "monospace",
+                textTransform: "uppercase",
+              }}
+            >
+              {block.lang ?? ""}
+            </Text>
+            {picked ? (
+              <View
+                style={{
+                  paddingHorizontal: 6,
+                  paddingVertical: 1,
+                  borderRadius: 999,
+                  backgroundColor: palette.accentBadgeBg,
+                }}
+              >
+                <Text style={{ color: colors.accent, fontSize: 10.5, fontWeight: "600" }}>{selectedBadge}</Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+        <Text
+          numberOfLines={picked ? undefined : PREVIEW_LINES}
+          style={{
+            color: colors.foreground,
+            fontSize: 12,
+            lineHeight: 17,
+            fontFamily: "monospace",
+          }}
+        >
+          {blockBody(block)}
+        </Text>
+      </Pressable>
+    );
+  }
+
+  if (block.kind === "table") {
+    const picked = selected.has(entry.key);
+    return (
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: picked }}
+        aria-checked={picked}
+        onPress={() => onToggle(entry.key)}
+        style={({ pressed }) => ({
+          position: "relative",
+          marginVertical: 4,
+          paddingVertical: 8,
+          paddingHorizontal: 10,
+          paddingLeft: 12,
+          borderRadius: 8,
+          borderWidth: 1,
+          borderColor: picked ? palette.accentBorder : colors.border,
+          backgroundColor: picked ? palette.accentSoft : pressed ? palette.pressBg : colors.surface1,
+        })}
+      >
+        {picked ? <AccentBar color={colors.accent} /> : null}
+        <Text
+          numberOfLines={picked ? undefined : PREVIEW_LINES}
+          style={{
+            color: colors.foreground,
+            fontSize: 12,
+            lineHeight: 17,
+            fontFamily: "monospace",
+          }}
+        >
+          {blockBody(block)}
+        </Text>
+      </Pressable>
+    );
+  }
+
+  if (block.kind === "heading") {
+    const picked = selected.has(entry.key);
+    const level = block.level ?? 3;
+    const fontSize = level === 1 ? 16 : level === 2 ? 15 : 14;
+    return (
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: picked }}
+        aria-checked={picked}
+        onPress={() => onToggle(entry.key)}
+        style={({ pressed }) => ({
+          position: "relative",
+          marginTop: 7,
+          marginBottom: 1,
+          paddingVertical: 4,
+          paddingHorizontal: 8,
+          paddingLeft: 10,
+          borderRadius: 7,
+          backgroundColor: picked ? palette.accentSoft : pressed ? palette.pressBg : "transparent",
+        })}
+      >
+        {picked ? <AccentBar color={colors.accent} /> : null}
+        <Text style={{ color: colors.foreground, fontSize, lineHeight: fontSize + 6, fontWeight: "700" }}>
+          <InlineRuns text={blockBody(block)} theme={theme} highlighted={picked} />
+        </Text>
+      </Pressable>
+    );
+  }
+
+  if (isSentenceFlow) {
+    return (
+      <SentenceFlowBlock
+        theme={theme}
+        palette={palette}
+        block={block}
+        sentences={sentences}
+        selected={selected}
+        onToggle={onToggle}
+      />
+    );
+  }
+
+  // Paragraph mode: text, list, or blockquote selected as one unit.
+  const picked = selected.has(entry.key);
+
+  if (block.kind === "quote") {
+    return (
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: picked }}
+        aria-checked={picked}
+        onPress={() => onToggle(entry.key)}
+        style={({ pressed }) => ({
+          position: "relative",
+          marginVertical: 3,
+          paddingVertical: 6,
+          paddingHorizontal: 10,
+          paddingLeft: 12,
+          borderRadius: 6,
+          backgroundColor: picked ? palette.accentSoft : pressed ? palette.pressBg : colors.surface1,
+        })}
+      >
+        {picked ? <AccentBar color={colors.accent} /> : null}
+        <View
+          style={{
+            paddingLeft: 10,
+            borderLeftWidth: 2.5,
+            borderLeftColor: picked ? colors.accent : colors.border,
+          }}
+        >
+          <Text
+            numberOfLines={picked ? undefined : PREVIEW_LINES}
+            style={{
+              color: picked ? colors.foreground : colors.foregroundMuted,
+              fontSize: 13,
+              lineHeight: 20,
+            }}
+          >
+            <InlineRuns text={blockBody(block)} theme={theme} highlighted={picked} />
+          </Text>
+        </View>
+      </Pressable>
+    );
+  }
+
+  if (block.kind === "list") {
+    return (
+      <IndentWrapper depth={block.depth ?? 0} guideColor={palette.guideColor}>
+        <Pressable
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: picked }}
+          accessibilityLabel={displayText(block)}
+          aria-checked={picked}
+          onPress={() => onToggle(entry.key)}
+          style={({ pressed }) => ({
+            position: "relative",
+            flexDirection: "row",
+            alignItems: "flex-start",
+            gap: 6,
+            paddingVertical: 5,
+            paddingHorizontal: 8,
+            paddingLeft: 10,
+            borderRadius: 7,
+            backgroundColor: picked ? palette.accentSoft : pressed ? palette.pressBg : "transparent",
+          })}
+        >
+          {picked ? <AccentBar color={colors.accent} /> : null}
+          <Text
+            style={{
+              minWidth: 16,
+              color: picked ? colors.accent : colors.foregroundMuted,
+              fontSize: 13,
+              lineHeight: 21,
+              fontWeight: picked ? "600" : undefined,
+            }}
+          >
+            {block.marker ?? "•"}
+          </Text>
+          <Text
+            numberOfLines={picked ? undefined : PREVIEW_LINES}
+            style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: 13.5, lineHeight: 21 }}
+          >
+            <InlineRuns text={blockBody(block)} theme={theme} highlighted={picked} />
+          </Text>
+        </Pressable>
+      </IndentWrapper>
+    );
+  }
+
+  // Plain prose paragraph.
   return (
     <Pressable
       accessibilityRole="checkbox"
-      accessibilityState={{ checked: selected }}
-      aria-checked={selected}
-      onPress={onPress}
-      style={{
-        flexDirection: "row",
-        gap: 8,
-        paddingVertical: 8,
-        paddingHorizontal: 10,
-        borderRadius: 8,
-        borderWidth: 1,
-        borderColor: selected ? colors.accent : colors.border,
-        backgroundColor: selected ? colors.surface2 : colors.surface1,
-      }}
+      accessibilityState={{ checked: picked }}
+      aria-checked={picked}
+      onPress={() => onToggle(entry.key)}
+      style={({ pressed }) => ({
+        position: "relative",
+        paddingVertical: 5,
+        paddingHorizontal: 8,
+        paddingLeft: 10,
+        borderRadius: 7,
+        backgroundColor: picked ? palette.accentSoft : pressed ? palette.pressBg : "transparent",
+      })}
     >
-      <View
-        style={{
-          width: 16,
-          height: 16,
-          marginTop: 2,
-          flexShrink: 0,
-          borderRadius: 8,
-          borderWidth: 1.5,
-          borderColor: selected ? colors.accent : colors.foregroundMuted,
-          backgroundColor: selected ? colors.accent : "transparent",
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        {selected ? <Text style={{ color: colors.accentForeground, fontSize: 10, lineHeight: 12 }}>✓</Text> : null}
-      </View>
+      {picked ? <AccentBar color={colors.accent} /> : null}
       <Text
-        // A picked block shows in full, so what goes into the quote can be read before inserting.
-        numberOfLines={selected ? undefined : PREVIEW_LINES}
-        style={{
-          flex: 1,
-          minWidth: 0,
-          color: colors.foreground,
-          fontSize: mono ? 12 : 13,
-          lineHeight: mono ? 17 : 19,
-          fontFamily: mono ? "monospace" : undefined,
-          fontWeight: block.kind === "heading" ? "600" : undefined,
-        }}
+        numberOfLines={picked ? undefined : PREVIEW_LINES}
+        style={{ color: colors.foreground, fontSize: 13.5, lineHeight: 21 }}
       >
-        {displayText(block)}
+        <InlineRuns text={blockBody(block)} theme={theme} highlighted={picked} />
       </Text>
     </Pressable>
+  );
+}
+
+/**
+ * Sentence-mode highlighter view: keeps paragraph, list indentation, hanging markers, and
+ * blockquotes intact while letting the user tap individual sentences to highlight them in place.
+ */
+function SentenceFlowBlock({
+  theme,
+  palette,
+  block,
+  sentences,
+  selected,
+  onToggle,
+}: {
+  theme: Theme;
+  palette: SheetPalette;
+  block: QuoteBlock;
+  sentences: readonly Unit[];
+  selected: ReadonlySet<string>;
+  onToggle(key: string): void;
+}) {
+  const colors = theme.colors;
+  const anyPicked = sentences.some((unit) => selected.has(unit.key));
+  const single = sentences.length === 1 ? sentences[0] : null;
+  const baseTextStyle =
+    block.kind === "quote"
+      ? { color: anyPicked ? colors.foreground : colors.foregroundMuted, fontSize: 13, lineHeight: 20 }
+      : { color: colors.foreground, fontSize: 13.5, lineHeight: 21 };
+
+  const flowingText = (
+    <Text style={[block.kind === "list" ? { flex: 1, minWidth: 0 } : null, baseTextStyle]}>
+      {sentences.map((unit, index) => {
+        const picked = selected.has(unit.key);
+        return (
+          <Fragment key={unit.key}>
+            {index > 0 && unit.block.leadingSpace ? " " : null}
+            <Text
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: picked }}
+              onPress={single ? undefined : () => onToggle(unit.key)}
+              style={picked ? { backgroundColor: palette.accentHighlight } : undefined}
+            >
+              <InlineRuns text={blockBody(unit.block)} theme={theme} highlighted={picked} />
+            </Text>
+          </Fragment>
+        );
+      })}
+    </Text>
+  );
+
+  // Single-sentence rows accept taps anywhere on the row so short bullets remain easy to tap.
+  const wrapSingle = (children: ReactNode, extraStyle: object) =>
+    single ? (
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: anyPicked }}
+        aria-checked={anyPicked}
+        onPress={() => onToggle(single.key)}
+        style={({ pressed }) => [extraStyle, pressed ? { backgroundColor: palette.pressBg } : null]}
+      >
+        {children}
+      </Pressable>
+    ) : (
+      <View style={extraStyle}>{children}</View>
+    );
+
+  if (block.kind === "quote") {
+    return wrapSingle(
+      <View
+        style={{
+          paddingLeft: 10,
+          borderLeftWidth: 2.5,
+          borderLeftColor: anyPicked ? colors.accent : colors.border,
+        }}
+      >
+        {flowingText}
+      </View>,
+      {
+        marginVertical: 3,
+        paddingVertical: 6,
+        paddingHorizontal: 10,
+        borderRadius: 6,
+        backgroundColor: colors.surface1,
+      },
+    );
+  }
+
+  if (block.kind === "list") {
+    return (
+      <IndentWrapper depth={block.depth ?? 0} guideColor={palette.guideColor}>
+        {wrapSingle(
+          <>
+            <Text
+              style={{
+                minWidth: 16,
+                color: anyPicked ? colors.accent : colors.foregroundMuted,
+                fontSize: 13,
+                lineHeight: 21,
+                fontWeight: anyPicked ? "600" : undefined,
+              }}
+            >
+              {block.marker ?? "•"}
+            </Text>
+            {flowingText}
+          </>,
+          {
+            flexDirection: "row",
+            alignItems: "flex-start",
+            gap: 6,
+            paddingVertical: 4,
+            paddingHorizontal: 8,
+            paddingLeft: 10,
+            borderRadius: 7,
+          },
+        )}
+      </IndentWrapper>
+    );
+  }
+
+  return wrapSingle(flowingText, {
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+    paddingLeft: 10,
+    borderRadius: 7,
+  });
+}
+
+function IndentWrapper({
+  depth,
+  guideColor,
+  children,
+}: {
+  depth: number;
+  guideColor: string;
+  children: ReactNode;
+}) {
+  const clamped = Math.min(Math.max(0, depth), MAX_INDENT_DEPTH);
+  if (clamped === 0) return <>{children}</>;
+  const guides: number[] = [];
+  for (let level = 0; level < clamped; level++) guides.push(level);
+  return (
+    <View style={{ position: "relative", paddingLeft: clamped * INDENT_STEP }}>
+      {guides.map((level) => (
+        <View
+          key={level}
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            left: level * INDENT_STEP + 14,
+            top: -1,
+            bottom: -1,
+            width: 1,
+            backgroundColor: guideColor,
+          }}
+        />
+      ))}
+      {children}
+    </View>
+  );
+}
+
+function AccentBar({ color }: { color: string }) {
+  return (
+    <View
+      pointerEvents="none"
+      style={{
+        position: "absolute",
+        left: 0,
+        top: 4,
+        bottom: 4,
+        width: 3,
+        borderRadius: 2,
+        backgroundColor: color,
+      }}
+    />
+  );
+}
+
+function InlineRuns({
+  text,
+  theme,
+  highlighted,
+}: {
+  text: string;
+  theme: Theme;
+  highlighted: boolean;
+}) {
+  const colors = theme.colors;
+  const runs = useMemo(() => parseInline(text), [text]);
+  return (
+    <>
+      {runs.map((run, index) => {
+        if (run.kind === "bold") {
+          return (
+            <Text key={index} style={{ fontWeight: "600" }}>
+              {run.text}
+            </Text>
+          );
+        }
+        if (run.kind === "italic") {
+          return (
+            <Text key={index} style={{ fontStyle: "italic" }}>
+              {run.text}
+            </Text>
+          );
+        }
+        if (run.kind === "strike") {
+          return (
+            <Text key={index} style={{ textDecorationLine: "line-through", color: colors.foregroundMuted }}>
+              {run.text}
+            </Text>
+          );
+        }
+        if (run.kind === "code") {
+          return (
+            <Text
+              key={index}
+              style={{
+                fontFamily: "monospace",
+                fontSize: 12,
+                backgroundColor: highlighted ? undefined : colors.surface2,
+              }}
+            >
+              {` ${run.text} `}
+            </Text>
+          );
+        }
+        return <Fragment key={index}>{run.text}</Fragment>;
+      })}
+    </>
   );
 }
 
@@ -480,7 +960,14 @@ function Segmented<Value extends string>({
   return (
     <View
       accessibilityRole="radiogroup"
-      style={{ flexDirection: "row", borderRadius: 7, borderWidth: 1, borderColor: colors.border, overflow: "hidden" }}
+      style={{
+        flexDirection: "row",
+        padding: 2,
+        borderRadius: 8,
+        backgroundColor: colors.surface1,
+        borderWidth: 1,
+        borderColor: colors.border,
+      }}
     >
       {options.map((option) => {
         const active = option.value === value;
@@ -491,9 +978,22 @@ function Segmented<Value extends string>({
             accessibilityState={{ checked: active }}
             aria-checked={active}
             onPress={() => onChange(option.value)}
-            style={{ paddingVertical: 4, paddingHorizontal: 10, backgroundColor: active ? colors.accent : colors.surface1 }}
+            style={{
+              paddingVertical: 4,
+              paddingHorizontal: 10,
+              borderRadius: 6,
+              backgroundColor: active ? colors.surface0 : "transparent",
+              borderWidth: active ? 1 : 0,
+              borderColor: active ? colors.border : "transparent",
+            }}
           >
-            <Text style={{ color: active ? colors.accentForeground : colors.foreground, fontSize: 12, fontWeight: "500" }}>
+            <Text
+              style={{
+                color: active ? colors.foreground : colors.foregroundMuted,
+                fontSize: 12,
+                fontWeight: active ? "600" : "500",
+              }}
+            >
               {option.label}
             </Text>
           </Pressable>
@@ -569,6 +1069,44 @@ function GhostButton({
       <Text style={{ color: colors.foregroundMuted, fontSize: 12, fontWeight: "500" }}>{label}</Text>
     </Pressable>
   );
+}
+
+function deriveSheetPalette(colors: Theme["colors"]): SheetPalette {
+  const surfaceRgb = parseRgb(colors.surface0);
+  const dark = surfaceRgb ? 0.299 * surfaceRgb[0] + 0.587 * surfaceRgb[1] + 0.114 * surfaceRgb[2] < 128 : false;
+  return {
+    accentSoft: withAlpha(colors.accent, dark ? 0.22 : 0.11) ?? colors.surface2,
+    accentHighlight: withAlpha(colors.accent, dark ? 0.30 : 0.18) ?? colors.surface2,
+    accentBorder: withAlpha(colors.accent, dark ? 0.50 : 0.40) ?? colors.accent,
+    accentBadgeBg: withAlpha(colors.accent, dark ? 0.24 : 0.12) ?? colors.surface2,
+    pressBg: dark ? "rgba(255, 255, 255, 0.06)" : "rgba(24, 24, 27, 0.05)",
+    guideColor: dark ? "rgba(255, 255, 255, 0.15)" : "rgba(24, 24, 27, 0.12)",
+  };
+}
+
+function parseRgb(color: string): [number, number, number] | null {
+  const hex = color.trim();
+  const short = /^#([0-9a-f]{3})$/i.exec(hex);
+  if (short) {
+    const [r, g, b] = short[1].split("").map((ch) => parseInt(ch + ch, 16));
+    return [r, g, b];
+  }
+  const full = /^#([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(hex);
+  if (full) {
+    return [
+      parseInt(full[1].slice(0, 2), 16),
+      parseInt(full[1].slice(2, 4), 16),
+      parseInt(full[1].slice(4, 6), 16),
+    ];
+  }
+  const rgb = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)/i.exec(hex);
+  if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+  return null;
+}
+
+function withAlpha(color: string, alpha: number): string | null {
+  const rgb = parseRgb(color);
+  return rgb ? `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})` : null;
 }
 
 function errorText(cause: unknown): string {
