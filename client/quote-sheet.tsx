@@ -18,7 +18,9 @@ const PAGE_LIMIT = 200;
 const PREVIEW_LINES = 8;
 const INDENT_STEP = 18;
 const MAX_INDENT_DEPTH = 3;
-const DESKTOP_LIST_MAX_HEIGHT = 212;
+// PluginPopoverSurface caps wide popovers at 440px (24px PluginPopoverContent + 8px MenuPage
+// vertical padding leaves 408px). Keeping the sheet at 404px prevents outer overflow scrolling.
+const DESKTOP_SHEET_MAX_HEIGHT = 404;
 
 type Theme = PluginButtonContentProps["theme"];
 type TimelinePage = Awaited<ReturnType<ReturnType<ReturnType<typeof usePaseo>["agents"]["ref"]>["timeline"]["refetch"]>>;
@@ -225,8 +227,10 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   const palette = useMemo(() => deriveSheetPalette(colors), [colors]);
   const count = selectedBlocks.length;
   const canInsert = draft !== null ? !!draft.trim() : count > 0;
-  // Paseo's PluginPopoverSurface caps wide popovers at 420px (396px inside 12px padding).
-  const sheetStyle = { width: layout.compact ? ("100%" as const) : 388, maxWidth: "100%" as const };
+  // Paseo's PluginPopoverSurface caps wide popovers at 420x440 (396px wide inside 12px padding).
+  const sheetStyle = layout.compact
+    ? { width: "100%" as const, maxWidth: "100%" as const }
+    : { width: 388, maxWidth: "100%" as const, maxHeight: DESKTOP_SHEET_MAX_HEIGHT };
 
   const followUpRow = followUps.length ? (
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
@@ -245,7 +249,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   ) : null;
 
   const footer = (
-    <View style={{ borderTopWidth: 1, borderTopColor: colors.border, marginTop: 4, paddingTop: 10, gap: 10 }}>
+    <View style={{ flexShrink: 0, borderTopWidth: 1, borderTopColor: colors.border, marginTop: 4, paddingTop: 10, gap: 10 }}>
       {followUpRow}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Text
@@ -304,6 +308,8 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           textAlignVertical="top"
           style={{
             height: layout.compact ? 220 : 196,
+            flexShrink: 1,
+            minHeight: 120,
             color: colors.foreground,
             backgroundColor: colors.surface1,
             borderColor: palette.accentBorder,
@@ -362,7 +368,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   const canGoOlder = page + 1 < state.replies.length || state.hasOlder;
   const hasMultipleTurns = canGoOlder || page > 0;
   const header = (
-    <View style={{ borderBottomWidth: 1, borderBottomColor: colors.border, paddingBottom: 10, gap: 8 }}>
+    <View style={{ flexShrink: 0, borderBottomWidth: 1, borderBottomColor: colors.border, paddingBottom: 10, gap: 8 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 26 }}>
         {hasMultipleTurns ? (
           <NavButton
@@ -493,7 +499,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         <ScrollView
           key={reply.key}
           ref={scrollRef}
-          style={{ maxHeight: DESKTOP_LIST_MAX_HEIGHT }}
+          style={{ flexShrink: 1, minHeight: 0 }}
           contentContainerStyle={{ paddingVertical: 10, gap: 3 }}
           onContentSizeChange={(_, contentHeight) => {
             if (contentHeight <= 0 || scrolledKey.current === reply.key) return;
