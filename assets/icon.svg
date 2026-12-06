@@ -1,23 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#2a9d63"/>
-      <stop offset="1" stop-color="#16603b"/>
+    <linearGradient id="a-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2E2F36"/>
+      <stop offset="1" stop-color="#141519"/>
     </linearGradient>
-    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
-      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#0b3320" flood-opacity="0.35"/>
-    </filter>
+    <linearGradient id="a-rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.03"/>
+    </linearGradient>
+    <linearGradient id="a-q" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <linearGradient id="a-bar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#818CF8"/>
+      <stop offset="1" stop-color="#38BDF8"/>
+    </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
-  <!-- Reply bubble -->
-  <g filter="url(#shadow)">
-    <path d="M120 116h272a44 44 0 0 1 44 44v150a44 44 0 0 1-44 44H236l-74 58a8 8 0 0 1-13-6v-52h-29a44 44 0 0 1-44-44V160a44 44 0 0 1 44-44z" fill="#ffffff"/>
-  </g>
-  <!-- Quote bar and quoted lines -->
-  <rect x="134" y="162" width="16" height="92" rx="8" fill="#2a9d63"/>
-  <rect x="174" y="168" width="200" height="22" rx="11" fill="#9fd8b9"/>
-  <rect x="174" y="226" width="150" height="22" rx="11" fill="#9fd8b9"/>
-  <!-- Your line below the quote, with a caret -->
-  <rect x="134" y="290" width="150" height="22" rx="11" fill="#1d7a4b"/>
-  <rect x="300" y="280" width="10" height="42" rx="5" fill="#1d7a4b"/>
+  <rect width="512" height="512" rx="116" fill="url(#a-bg)"/>
+  <rect x="4" y="4" width="504" height="504" rx="112" fill="none" stroke="url(#a-rim)" stroke-width="6"/>
+  <!-- Minimalist geometric double quote mark -->
+  <path d="M118 256c0-74 44-122 108-136l12 32c-40 12-62 38-66 70h48a20 20 0 0 1 20 20v70a20 20 0 0 1-20 20h-82a20 20 0 0 1-20-20v-56z" fill="url(#a-q)"/>
+  <path d="M276 256c0-74 44-122 108-136l12 32c-40 12-62 38-66 70h48a20 20 0 0 1 20 20v70a20 20 0 0 1-20 20h-82a20 20 0 0 1-20-20v-56z" fill="url(#a-q)"/>
+  <!-- Subtle reply accent bar below -->
+  <rect x="118" y="372" width="212" height="24" rx="12" fill="url(#a-bar)"/>
+  <circle cx="368" cy="384" r="14" fill="#38BDF8" opacity="0.9"/>
 </svg>

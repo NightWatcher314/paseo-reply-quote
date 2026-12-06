@@ -4,7 +4,6 @@
   "description": "Quote any part of an agent's reply into the composer, from a selection bar on desktop and web or a quote sheet on iOS and Android.",
   "translations": {
     "zh-CN": {
-      "name": "引用回复",
       "description": "把 Agent 回复里的任意部分引用到输入框：桌面端和网页端选中文字即可引用，iOS 和 Android 上从引用弹层里按段或按句挑选。"
     }
   },

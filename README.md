@@ -1,77 +1,113 @@
-<p align="center"><img src="assets/icon.png" width="96" alt=""></p>
+<p align="center"><img src="assets/icon.png" width="96" alt="Reply Quote plugin icon"></p>
 
 <h1 align="center">Reply Quote</h1>
 
-<p align="center">Quote any part of an agent's reply in <a href="https://paseo.sh">Paseo</a>, on desktop, web, iOS and Android.</p>
+<p align="center"><strong>Cross-platform reply quoting plugin for <a href="https://paseo.sh">Paseo</a>.</strong><br>Quote any part of an AI agent's reply as a Markdown blockquote into the composer on desktop, web, iOS, and Android.</p>
 
-<p align="center"><a href="#中文">中文说明</a></p>
+<p align="center"><a href="#中文">中文说明</a> · <a href="#install">Install</a> · <a href="#faq">FAQ</a></p>
 
 ![Reply Quote on desktop and phone](assets/hero.png)
 
-When an agent's answer is long, "about the second point…" is ambiguous. Reply Quote puts the exact text you mean into the composer as a Markdown blockquote, with the cursor ready below it.
+**Reply Quote** (`paseo-reply-quote`) is a zero-dependency [Paseo](https://paseo.sh) plugin that lets you quote exact excerpts from an AI agent's reply directly into the chat composer as a Markdown blockquote, with the cursor placed below it for your follow-up.
 
-Unlike quote tools that only hook into the desktop selection, it covers both ways you use Paseo:
+When an agent's reply is long, referring to "the second point" or "that code snippet" creates ambiguity. Reply Quote inserts the exact passage you mean—preserving Markdown structure—and pairs it with optional one-tap follow-up phrases.
 
-| | Desktop and web | iOS and Android |
+## At a glance
+
+| Property | Details |
+| --- | --- |
+| Plugin ID | `paseo-reply-quote` |
+| Platforms | Desktop, Web, iOS, Android |
+| Requirements | Paseo `>= 0.18.2` (daemon and app) |
+| Runtime dependencies | None (pure React Native + lightweight web DOM selection bar) |
+| Shortcuts (desktop/web) | <kbd>Q</kbd> to quote, <kbd>1</kbd>–<kbd>9</kbd> to quote with a follow-up phrase |
+| Languages | English, Simplified Chinese (follows Paseo app language) |
+| Storage & privacy | Host-synced plugin settings only; zero external network requests, zero shell commands |
+| License | MIT |
+
+## Desktop vs. mobile workflow
+
+Unlike quote tools that only hook into desktop text selection, Reply Quote adapts to how Paseo works on both form factors:
+
+| Capability | Desktop and web | iOS and Android |
 | --- | --- | --- |
-| How you pick | Select text in the chat (or optional **Quote** pill) | Tap blocks or sentences in a document-flow sheet |
-| Quote | **Quote** button or <kbd>Q</kbd> | **Insert quote** or header **Insert (N)** |
-| Quote with your own prompt | Phrase buttons or <kbd>1</kbd>–<kbd>9</kbd> | Phrase buttons under the sheet |
-| Earlier replies | Scroll and select | **‹ Older**, with the question you asked shown for each turn |
-| Edit before inserting | In the composer | In the sheet or in the composer |
+| Pick text | Highlight text in chat (or optional **Quote** pill) | Tap paragraphs, list items, or inline sentences in a document-flow sheet |
+| Insert quote | **Quote** button or <kbd>Q</kbd> | **Insert quote** or header **Insert (N)** |
+| Quote with follow-up prompt | Phrase buttons or <kbd>1</kbd>–<kbd>9</kbd> | Phrase buttons at the bottom of the sheet |
+| Earlier turns | Scroll and select | **‹ Older**, showing your prompt and expandable intermediate messages |
+| Edit before inserting | Directly in the composer | In the quote sheet or in the composer |
 
 ## Install
+
+Install from the CLI:
 
 ```bash
 paseo plugin add git:NightWatcher314/paseo-reply-quote
 ```
 
-Once the plugin is in the [Paseo plugin registry](https://paseo.sh/plugins), you can also install it from the in-app plugin gallery. Requires Paseo 0.18.2 or later on both the daemon and the app.
+You can also install **Reply Quote** from the in-app [Paseo plugin gallery](https://paseo.sh/plugins). Requires Paseo `0.18.2` or later on both the daemon and the app.
 
 ## Desktop and web
 
-Select text in an agent's reply and a theme-matched bar appears above it.
+Highlight any text inside an agent's reply to reveal a theme-matched floating selection bar above it.
 
 ![Selection bar](assets/desktop-selection-bar.png)
 
-- **Quote** (<kbd>Q</kbd>) inserts the selection as a quote at the cursor of that chat's composer and moves the cursor to a new line below it.
-- **Copy** copies the selection.
-- Each **phrase** (<kbd>1</kbd>–<kbd>9</kbd>) inserts the quote followed by your text, with the cursor at the end so you can keep typing.
+- **Quote** (<kbd>Q</kbd>): Inserts the selection as a Markdown blockquote at the cursor of that chat's composer and moves the cursor to a new line below it.
+- **Copy**: Copies the selected text to the system clipboard.
+- **Follow-up phrases** (<kbd>1</kbd>–<kbd>9</kbd>): Inserts the quote followed by your custom prompt, leaving the cursor at the end so you can keep typing.
 
 ![Quote with a phrase](assets/desktop-inserted.png)
 
-The keys only work while the bar is showing and nothing editable has focus. With split panes or several tabs, the quote goes to the composer of the chat you selected from.
+Shortcuts are active only while the bar is visible and no editable field has focus. With split panes or multiple tabs, the quote always routes to the composer of the chat where you made the selection.
 
-If you also want the **Quote** pill above the composer on desktop and web, turn on **Show quote pill on desktop** in **Settings → Plugins → Reply Quote**. On desktop it opens as a fixed-height popover scrolled to the bottom of the latest reply.
+To also show the **Quote** pill above the composer on desktop and web, enable **Show quote pill on desktop** in **Settings → Plugins → Reply Quote**. On desktop it opens as a fixed-height popover scrolled to the bottom of the latest reply.
 
 ## iOS and Android
 
-Phones do not let apps extend the system selection menu, so the plugin adds a **Quote** pill above the composer.
+Mobile operating systems do not let apps extend the native text selection menu, so Reply Quote adds a **Quote** pill above the composer.
 
 <p>
   <img src="assets/phone-quote-sheet.png" width="300" alt="Document-flow quote sheet in sentence mode with inline highlight and nested list indentation">
   <img src="assets/phone-inserted.png" width="300" alt="Quote inserted with a phrase">
 </p>
 
-- **Document-flow picker**: Replies keep their Markdown structure — headings, blockquotes, fenced code blocks with language badges, inline formatting (bold, italic, inline code), and nested lists where each item is individually pickable with real indentation. Selected items get a left accent bar and soft highlight while the inserted quote keeps the underlying Markdown.
-- **Paragraphs and inline Sentences**: Switch between **Paragraphs** and **Sentences**. Sentence mode highlights sentences inline without breaking paragraphs or list indentation; adjacent sentences rejoin cleanly, and picking nested sub-items normalizes their indentation in the blockquote.
-- **Quick insert and turn history**: Selecting items on mobile shows an **Insert (N)** pill in the header so you can insert without scrolling to the bottom. Page back through turns with **‹ Older** — each turn shows the question you asked and lets you expand its earlier intermediate messages.
-- **Select all / Clear** act on the visible turn. **Edit** the quote before inserting, or tap a phrase at the bottom to insert it with your prompt.
+- **Document-flow picker**: Renders replies with their original Markdown structure—headings, blockquotes, fenced code blocks with language badges, inline formatting (bold, italic, inline code), and nested lists where each item is individually selectable with real indentation. Selected items get a left accent bar and soft highlight while preserving the underlying Markdown on insert.
+- **Paragraphs and inline Sentences**: Switch between **Paragraphs** and **Sentences**. Sentence mode highlights individual sentences inline without breaking paragraphs or list indentation; adjacent sentences rejoin cleanly, and selecting nested sub-items normalizes their indentation in the blockquote.
+- **Quick insert and turn history**: Selecting items on mobile shows an **Insert (N)** pill in the header so you can insert without scrolling to the bottom. Browse earlier turns with **‹ Older**—each turn displays the prompt you sent and lets you expand intermediate messages.
+- **Select all, Clear, and Edit**: **Select all** and **Clear** act on the visible turn. Tap **Edit** to tweak the quote before inserting, or tap a phrase at the bottom to insert it with your prompt.
 
 ## Settings
 
 Open **Settings → Plugins → Reply Quote** to configure:
 
-- **Show quote pill on desktop**: Optionally show the **Quote** composer pill on desktop and web alongside the selection bar.
-- **Follow-up phrases**: Your own prompts to add below a quote, such as "Can you expand on this?" or "Write a test that covers this." The plugin starts with one example; add up to 9.
+- **Show quote pill on desktop**: Show the **Quote** composer pill on desktop and web alongside the floating selection bar.
+- **Follow-up phrases**: Custom prompts appended below a quote, such as *"Can you expand on this?"* or *"Write a test that covers this."* Starts with one example; add up to 9.
 
-Settings are saved on the host, so all your devices share them.
+Settings are stored on the Paseo host and shared automatically across all connected devices.
 
 ![Plugin settings](assets/settings-phrases.png)
 
 ## Data and permissions
 
-The plugin reads agent timelines through the Paseo app's connection to your host and stores its settings (phrases and the desktop pill toggle) on that host. It makes no other network requests and runs no commands. A quote stays in the composer until you send it. Copy writes to the system clipboard.
+Reply Quote reads agent timelines exclusively through the Paseo app's existing connection to your host and stores its configuration (follow-up phrases and the desktop pill toggle) on that host. It makes no external network requests and executes no commands. Quoted text stays in your composer until you send it. **Copy** writes to the system clipboard.
+
+## FAQ
+
+**Why do iOS and Android use a quote sheet instead of the system selection menu?**  
+iOS and Android do not expose APIs for apps to inject custom actions into the system text selection popover reliably inside chat timelines. The composer **Quote** pill opens a native document-flow sheet that lets you pick whole paragraphs, nested list items, or individual sentences in one tap.
+
+**Does Reply Quote keep Markdown formatting?**  
+Yes. On mobile (and in the desktop quote sheet), headings, code blocks, inline code, bold/italic styles, and nested list indentation are preserved in the inserted Markdown blockquote, with relative indentation normalized when you pick nested sub-items.
+
+**How do custom follow-up phrases sync across devices?**  
+Follow-up phrases and plugin settings are stored in your Paseo host's plugin settings, so every desktop, web, iOS, and Android client connected to that host shares the same phrases.
+
+**Does it work with split panes or multiple open chats?**  
+Yes. Selecting text in any pane or tab inserts the quote into that specific chat's composer.
+
+**Does Reply Quote send data to any third-party service?**  
+No. It has zero runtime dependencies, makes no external network requests, and runs no commands.
 
 ## Development
 
@@ -82,29 +118,28 @@ paseo plugin add /absolute/path/to/paseo-reply-quote
 paseo plugin reload paseo-reply-quote
 ```
 
-The plugin has no runtime dependencies. `client/web.ts` holds the DOM code for the desktop and web selection bar. Everything else is React Native and runs on every platform.
+`client/web.ts` implements the DOM floating selection bar for desktop and web. All other UI is React Native and runs across desktop, web, iOS, and Android.
 
 ---
 
 ## 中文
 
-在 [Paseo](https://paseo.sh) 里引用 Agent 回复的任意部分。**桌面端、网页端、iOS 和 Android 都能用。**
+**Reply Quote**（`paseo-reply-quote`）是一款面向 [Paseo](https://paseo.sh) 的跨平台回复引用插件，支持 **桌面端、网页端、iOS 和 Android**。它能把 Agent 回复里的任意片段以 Markdown 引用块的形式插入输入框，并将光标自动移至引用下方，避免「第二点那里……」「上面那段代码……」这类指代不清的追问。
 
-Agent 的回答很长时，只说「第二点那里……」容易有歧义。引用回复会把你指的原文以 Markdown 引用块的形式放进输入框，光标停在引用下方，直接接着写就行。
+### 核心特性与规格
 
-很多引用工具只支持桌面端选中文字。这个插件在两种使用方式下都能引用：
+- **插件 ID**：`paseo-reply-quote`（要求 Paseo `>= 0.18.2`，零运行时依赖）
+- **桌面端和网页端**：在回复里划词选中文字，上方弹出自动适配明暗主题的悬浮工具条——支持「引用」（<kbd>Q</kbd>）、「复制」和最多 9 条自定义追问短语（<kbd>1</kbd>–<kbd>9</kbd>）。分屏或多标签页下精准插入当前对话的输入框；也可在设置中开启「在桌面端显示引用胶囊」，在桌面端同时使用引用弹层。
+- **iOS 和 Android**：针对手机无法扩展系统选区菜单的限制，在输入框上方提供「引用」胶囊。点开是以 Markdown 文档流呈现的选段弹层，保留标题、引用块、带语言标签的代码块、行内样式与嵌套列表缩进；支持「按段」与行内高亮「按句」切换（连续句子自动重拼，单选嵌套子项自动归一缩进）；顶部提供「插入 N」快捷按钮，支持「‹ 更早」跨轮次翻看与插入前编辑。
+- **多端同步与隐私**：在「设置 → 插件 → Reply Quote」中管理追问短语与桌面端胶囊开关，配置保存在 Paseo 主机上，所有设备共用。插件不发起外部网络请求，也不运行任何命令，界面跟随 App 语言支持英文和简体中文。
 
-- **桌面端和网页端**：选中回复里的文字，上方弹出自动适配明暗主题的工具条：「引用」（<kbd>Q</kbd>）、「复制」，以及你自己的短语（<kbd>1</kbd>–<kbd>9</kbd>）。引用插在光标处，焦点和光标会自动移到输入框里。也可以在设置中开启「在桌面端显示引用胶囊」，在输入框上方同时使用引用弹层。
-- **iOS 和 Android**：手机无法扩展系统的选择菜单，所以输入框上方有一个「引用」胶囊，点开是以 Markdown 文档流呈现的选段弹层——保留标题、引用块、带语言标签的代码块、行内样式以及可逐项勾选的嵌套列表缩进；支持「按段」和行内荧光高亮「按句」切换（连续句子自动重拼，单选嵌套子项自动归一缩进）；移动端选中后顶部会直接出现「插入 N」快捷按钮，无需滑到底部；支持「‹ 更早」跨轮次翻看（每轮展示你当时的提问，并可展开过程消息）、全选/清空以及插入前编辑。
-- **设置**：在「设置 → 插件 → 引用回复」里可以开关「在桌面端显示引用胶囊」，并管理自己常用的追问短语（比如「这段能再展开说说吗？」）。短语初始自带一个示例，最多 9 个，设置保存在主机上，所有设备共用。
-
-界面跟随 App 语言，支持中文和英文。安装：
+### 安装
 
 ```bash
 paseo plugin add git:NightWatcher314/paseo-reply-quote
 ```
 
-插件不发起额外的网络请求，也不运行任何命令。它通过 App 与主机的现有连接读取对话记录，设置存在主机的插件配置里。
+也可以在 Paseo 应用内的插件市场搜索 **Reply Quote** 直接安装。
 
 ## License
 
