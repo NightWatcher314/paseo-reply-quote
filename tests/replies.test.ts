@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { collectReplies, mergeOlder, type TimelineEntryLike } from "../client/replies.ts";
+import { collectReplies, mergeNewer, mergeOlder, type TimelineEntryLike } from "../client/replies.ts";
 
 describe("collectReplies & mergeOlder", () => {
   it("groups assistant messages by user turn, separates intermediate steps, and deduplicates", () => {
@@ -40,5 +40,23 @@ describe("collectReplies & mergeOlder", () => {
       merged.map((r) => r.key),
       ["u-u0", "u-u1"],
     );
+  });
+
+  it("merges fresher tail replies in place and appends new turns", () => {
+    const cached = collectReplies([
+      { timestamp: "2026-12-07T01:00:00Z", seqStart: 1, item: { type: "user_message", messageId: "u1", text: "Q1" } },
+      { timestamp: "2026-12-07T01:00:05Z", seqStart: 2, item: { type: "assistant_message", messageId: "a1", text: "Partial" } },
+    ]);
+    const fresh = collectReplies([
+      { timestamp: "2026-12-07T01:00:00Z", seqStart: 1, item: { type: "user_message", messageId: "u1", text: "Q1" } },
+      { timestamp: "2026-12-07T01:00:10Z", seqStart: 3, item: { type: "assistant_message", messageId: "a1b", text: "Final Q1" } },
+      { timestamp: "2026-12-07T01:01:00Z", seqStart: 4, item: { type: "user_message", messageId: "u2", text: "Q2" } },
+      { timestamp: "2026-12-07T01:01:05Z", seqStart: 5, item: { type: "assistant_message", messageId: "a2", text: "Answer Q2" } },
+    ]);
+
+    const merged = mergeNewer(cached, fresh);
+    assert.equal(merged.length, 2);
+    assert.equal(merged[0].final.blocks[0].text, "Final Q1");
+    assert.equal(merged[1].final.blocks[0].text, "Answer Q2");
   });
 });

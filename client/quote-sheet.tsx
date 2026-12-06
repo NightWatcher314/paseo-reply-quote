@@ -6,7 +6,7 @@ import {
   type PluginButtonContentProps,
 } from "@getpaseo/plugin/client";
 import { Icon, Loading, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Platform,
   Pressable,
@@ -19,10 +19,14 @@ import { quoteSettings, usableFollowUps } from "../shared/settings";
 import { blockBody, displayText, joinBlocks, parseInline, splitCodeLines, splitSentences, type QuoteBlock } from "./blocks";
 import { defaultFollowUps, messages } from "./i18n";
 import { insertQuote } from "./insert";
-import { collectReplies, mergeOlder, type Reply, type ReplyMessage } from "./replies";
+import { collectReplies, mergeNewer, mergeOlder, type Reply, type ReplyMessage } from "./replies";
 import { activeAgentIdFromDom } from "./web";
 
-const PAGE_LIMIT = 200;
+// Initial open only fetches the latest full turn (wholeTurns: true extends limit: 1 to the full
+// turn), keeping mobile payload tiny. Navigating to older turns fetches larger pages on demand.
+const INITIAL_PAGE_LIMIT = 1;
+const OLDER_PAGE_LIMIT = 60;
+const MAX_CACHED_AGENTS = 16;
 const PREVIEW_LINES = 8;
 const INDENT_STEP = 18;
 const MAX_INDENT_DEPTH = 3;
@@ -49,15 +53,98 @@ interface Unit {
   readonly block: QuoteBlock;
 }
 
-/** One structural Markdown block together with its sentence-level and code-line units. */
+/** One structural Markdown block; sentences and code lines are parsed lazily on demand. */
 interface BlockEntry {
   readonly key: string;
   readonly block: QuoteBlock;
-  readonly sentences: readonly Unit[];
-  readonly codeLines: readonly Unit[];
+  readonly canPickLines: boolean;
 }
 
 const MIN_CODE_LINES_FOR_PICKER = 4;
+const EMPTY_SET: ReadonlySet<string> = new Set();
+const EMPTY_BLOCKS: readonly QuoteBlock[] = [];
+
+// Module-level SWR cache so re-opening the quote sheet on mobile renders immediately while
+// refreshing the latest turn in the background.
+const quoteCache = new Map<string, LoadState>();
+
+function getCachedState(agentId: string): LoadState | null {
+  const cached = quoteCache.get(agentId);
+  if (!cached) return null;
+  quoteCache.delete(agentId);
+  quoteCache.set(agentId, cached);
+  return cached;
+}
+
+function setCachedState(agentId: string, next: LoadState): void {
+  quoteCache.delete(agentId);
+  quoteCache.set(agentId, next);
+  if (quoteCache.size > MAX_CACHED_AGENTS) {
+    const oldest = quoteCache.keys().next().value;
+    if (oldest !== undefined) quoteCache.delete(oldest);
+  }
+}
+
+const entriesCache = new WeakMap<ReplyMessage, readonly BlockEntry[]>();
+const sentencesCache = new WeakMap<QuoteBlock, readonly Unit[]>();
+const codeLinesCache = new WeakMap<QuoteBlock, readonly Unit[]>();
+
+function hasAtLeastLines(body: string, min: number): boolean {
+  let count = 1;
+  for (let i = 0; i < body.length; i++) {
+    if (body.charCodeAt(i) === 10 && ++count >= min) return true;
+  }
+  return false;
+}
+
+function getEntries(message: ReplyMessage): readonly BlockEntry[] {
+  let cached = entriesCache.get(message);
+  if (!cached) {
+    cached = message.blocks.map((block, index) => ({
+      key: `${message.key}:${index}`,
+      block,
+      canPickLines: block.kind === "code" && hasAtLeastLines(block.body ?? "", MIN_CODE_LINES_FOR_PICKER),
+    }));
+    entriesCache.set(message, cached);
+  }
+  return cached;
+}
+
+function getSentences(entry: BlockEntry): readonly Unit[] {
+  let cached = sentencesCache.get(entry.block);
+  if (!cached) {
+    const parts = splitSentences(entry.block, entry.key);
+    cached =
+      parts.length === 1
+        ? [{ key: entry.key, paragraph: entry.key, block: entry.block }]
+        : parts.map((part, at) => ({ key: `${entry.key}.${at}`, paragraph: entry.key, block: part }));
+    sentencesCache.set(entry.block, cached);
+  }
+  return cached;
+}
+
+function getCodeLines(entry: BlockEntry): readonly Unit[] {
+  if (!entry.canPickLines) return [];
+  let cached = codeLinesCache.get(entry.block);
+  if (!cached) {
+    const raw = splitCodeLines(entry.block, entry.key);
+    cached = raw.map((lineBlock, lineNo) => ({
+      key: `${entry.key}#L${lineNo}`,
+      paragraph: entry.key,
+      block: lineBlock,
+    }));
+    codeLinesCache.set(entry.block, cached);
+  }
+  return cached;
+}
+
+function messageHasSelection(messageKey: string, selected: ReadonlySet<string>): boolean {
+  const prefix = `${messageKey}:`;
+  for (const key of selected) {
+    if (key.startsWith(prefix)) return true;
+  }
+  return false;
+}
 
 interface SheetPalette {
   readonly accentSoft: string;
@@ -90,7 +177,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   const followUps = usableFollowUps(
     (settings.status === "ready" ? settings.values.followUps : undefined) ?? defaultFollowUps(t),
   );
-  const [state, setState] = useState<LoadState | null>(null);
+  const [state, setState] = useState<LoadState | null>(() => getCachedState(agentId));
   const [error, setError] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   // 0 is the newest reply; larger numbers go back in time.
@@ -108,28 +195,71 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
 
   const fetchPage = useCallback(
     async (cursor: Cursor | null) => {
-      const page = await paseo.agents.ref(agentId).timeline.refetch({
+      const timeline = paseo.agents.ref(agentId).timeline;
+      const first = await timeline.refetch({
         direction: cursor ? "before" : "tail",
         ...(cursor ? { cursor } : {}),
-        limit: PAGE_LIMIT,
+        limit: cursor ? OLDER_PAGE_LIMIT : INITIAL_PAGE_LIMIT,
         projection: "projected",
         wholeTurns: true,
       });
-      if (page.error) throw new Error(page.error);
+      if (first.error) throw new Error(first.error);
+      const replies = collectReplies(first.entries);
+      // If the newest turn has no assistant reply yet (e.g. still thinking), fetch one older page
+      // so the user sees the previous reply right away instead of an empty sheet.
+      if (!cursor && replies.length === 0 && first.hasOlder && first.startCursor) {
+        const prev = await timeline.refetch({
+          direction: "before",
+          cursor: first.startCursor,
+          limit: OLDER_PAGE_LIMIT,
+          projection: "projected",
+          wholeTurns: true,
+        });
+        if (prev.error) throw new Error(prev.error);
+        return {
+          replies: collectReplies(prev.entries),
+          olderCursor: prev.startCursor,
+          hasOlder: prev.hasOlder,
+        };
+      }
       return {
-        replies: collectReplies(page.entries),
-        olderCursor: page.startCursor,
-        hasOlder: page.hasOlder,
+        replies,
+        olderCursor: first.startCursor,
+        hasOlder: first.hasOlder,
       };
     },
     [paseo, agentId],
   );
 
   useEffect(() => {
+    const cached = getCachedState(agentId);
+    setState(cached);
+    setError(null);
     fetchPage(null)
-      .then((page) => alive.current && setState(page))
-      .catch((cause: unknown) => alive.current && setError(errorText(cause)));
-  }, [fetchPage]);
+      .then((fresh) => {
+        if (!alive.current) return;
+        setState((current) => {
+          const merged: LoadState =
+            current && current.replies.length > 0
+              ? {
+                  replies: mergeNewer(current.replies, fresh.replies),
+                  olderCursor: current.olderCursor ?? fresh.olderCursor,
+                  hasOlder: current.replies.length > fresh.replies.length ? current.hasOlder : fresh.hasOlder,
+                }
+              : fresh;
+          setCachedState(agentId, merged);
+          return merged;
+        });
+      })
+      .catch((cause: unknown) => {
+        if (!alive.current) return;
+        // Keep cached replies visible if a background refresh fails.
+        setState((current) => {
+          if (!current) setError(errorText(cause));
+          return current;
+        });
+      });
+  }, [agentId, fetchPage]);
 
   const goOlder = useCallback(async () => {
     if (!state || loadingOlder) return;
@@ -143,70 +273,37 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
       const older = await fetchPage(state.olderCursor);
       if (!alive.current) return;
       const replies = mergeOlder(older.replies, state.replies);
-      setState({ replies, olderCursor: older.olderCursor, hasOlder: older.hasOlder });
+      const next: LoadState = { replies, olderCursor: older.olderCursor, hasOlder: older.hasOlder };
+      setCachedState(agentId, next);
+      setState(next);
       if (replies.length > state.replies.length) setPage(page + 1);
     } catch (cause) {
       toast.show(t("sheet.loadOlderFailed", { error: errorText(cause) }), { variant: "error" });
     } finally {
       if (alive.current) setLoadingOlder(false);
     }
-  }, [state, page, loadingOlder, fetchPage, toast, t]);
-
-  // Every message's structural entries and pickable units in both granularities (plus code lines).
-  const messageData = useMemo(() => {
-    const byMessage = new Map<string, { entries: BlockEntry[]; paragraph: Unit[]; sentence: Unit[] }>();
-    for (const reply of state?.replies ?? []) {
-      for (const message of [...reply.steps, reply.final]) {
-        const entries: BlockEntry[] = [];
-        const paragraph: Unit[] = [];
-        const sentence: Unit[] = [];
-        message.blocks.forEach((block, index) => {
-          const key = `${message.key}:${index}`;
-          const paraUnit: Unit = { key, paragraph: key, block };
-          paragraph.push(paraUnit);
-          const parts = splitSentences(block, key);
-          const sentUnits: Unit[] =
-            parts.length === 1
-              ? [paraUnit]
-              : parts.map((part, at) => ({ key: `${key}.${at}`, paragraph: key, block: part }));
-          sentence.push(...sentUnits);
-          const rawCodeLines = block.kind === "code" ? splitCodeLines(block, key) : [];
-          const codeLines: Unit[] =
-            rawCodeLines.length >= MIN_CODE_LINES_FOR_PICKER
-              ? rawCodeLines.map((lineBlock, lineNo) => ({
-                  key: `${key}#L${lineNo}`,
-                  paragraph: key,
-                  block: lineBlock,
-                }))
-              : [];
-          entries.push({ key, block, sentences: sentUnits, codeLines });
-        });
-        byMessage.set(message.key, { entries, paragraph, sentence });
-      }
-    }
-    return byMessage;
-  }, [state]);
+  }, [agentId, state, page, loadingOlder, fetchPage, toast, t]);
 
   const unitsOf = useCallback(
     (message: ReplyMessage, level: Granularity = granularity): Unit[] => {
-      const data = messageData.get(message.key);
-      if (!data) return [];
+      const entries = getEntries(message);
       const out: Unit[] = [];
-      for (const entry of data.entries) {
-        if (entry.codeLines.length > 0 && codeLineMode.has(entry.key)) {
-          out.push(...entry.codeLines);
+      for (const entry of entries) {
+        if (entry.canPickLines && codeLineMode.has(entry.key)) {
+          out.push(...getCodeLines(entry));
         } else if (level === "sentence") {
-          out.push(...entry.sentences);
+          out.push(...getSentences(entry));
         } else {
           out.push({ key: entry.key, paragraph: entry.key, block: entry.block });
         }
       }
       return out;
     },
-    [messageData, granularity, codeLineMode],
+    [granularity, codeLineMode],
   );
 
   const toggleCodeLineMode = useCallback((entry: BlockEntry) => {
+    const codeLines = getCodeLines(entry);
     setCodeLineMode((current) => {
       const next = new Set(current);
       const enteringLineMode = !next.has(entry.key);
@@ -218,11 +315,11 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           // If the whole block was selected, convert it to all lines selected so nothing is lost.
           if (nextPicked.has(entry.key)) {
             nextPicked.delete(entry.key);
-            for (const line of entry.codeLines) nextPicked.add(line.key);
+            for (const line of codeLines) nextPicked.add(line.key);
           }
         } else {
-          const anyLine = entry.codeLines.some((line) => nextPicked.has(line.key));
-          for (const line of entry.codeLines) nextPicked.delete(line.key);
+          const anyLine = codeLines.some((line) => nextPicked.has(line.key));
+          for (const line of codeLines) nextPicked.delete(line.key);
           if (anyLine) nextPicked.add(entry.key);
         }
         return nextPicked;
@@ -232,9 +329,11 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   }, []);
 
   const selectedBlocks = useMemo(() => {
+    if (selected.size === 0 || !state?.replies.length) return EMPTY_BLOCKS;
     const picked: QuoteBlock[] = [];
-    for (const reply of state?.replies ?? []) {
+    for (const reply of state.replies) {
       for (const message of [...reply.steps, reply.final]) {
+        if (!messageHasSelection(message.key, selected)) continue;
         for (const unit of unitsOf(message)) if (selected.has(unit.key)) picked.push(unit.block);
       }
     }
@@ -255,24 +354,32 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     (level: Granularity) => {
       if (level === granularity) return;
       setSelected((current) => {
+        if (current.size === 0 || !state?.replies.length) return current;
         const next = new Set<string>();
-        for (const byLevel of messageData.values()) {
-          for (const entry of byLevel.entries) {
-            if (entry.codeLines.length > 0 && codeLineMode.has(entry.key)) {
-              for (const line of entry.codeLines) if (current.has(line.key)) next.add(line.key);
-              continue;
+        for (const reply of state.replies) {
+          for (const message of [...reply.steps, reply.final]) {
+            if (!messageHasSelection(message.key, current)) continue;
+            for (const entry of getEntries(message)) {
+              if (entry.canPickLines && codeLineMode.has(entry.key)) {
+                for (const line of getCodeLines(entry)) if (current.has(line.key)) next.add(line.key);
+                continue;
+              }
+              if (granularity === "paragraph") {
+                if (current.has(entry.key)) {
+                  for (const unit of getSentences(entry)) next.add(unit.key);
+                }
+              } else {
+                const sentences = getSentences(entry);
+                if (sentences.some((unit) => current.has(unit.key))) next.add(entry.key);
+              }
             }
           }
-          const from = byLevel[granularity];
-          const to = byLevel[level];
-          const paragraphs = new Set(from.filter((unit) => current.has(unit.key)).map((unit) => unit.paragraph));
-          for (const unit of to) if (paragraphs.has(unit.paragraph)) next.add(unit.key);
         }
         return next;
       });
       setGranularity(level);
     },
-    [granularity, messageData, codeLineMode],
+    [granularity, state, codeLineMode],
   );
 
   const toggleExpanded = useCallback((key: string) => {
@@ -310,22 +417,18 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     [normalizedQuery],
   );
   const visibleEntries = useMemo(
-    () =>
-      visibleMessages.flatMap((message) =>
-        (messageData.get(message.key)?.entries ?? []).filter(matchesFilter),
-      ),
-    [visibleMessages, messageData, matchesFilter],
+    () => visibleMessages.flatMap((message) => getEntries(message).filter(matchesFilter)),
+    [visibleMessages, matchesFilter],
   );
   const visibleUnits = useMemo(
     () =>
-      visibleMessages.flatMap((message) =>
-        unitsOf(message).filter((unit) => {
-          if (!normalizedQuery) return true;
-          const entry = messageData.get(message.key)?.entries.find((e) => e.key === unit.paragraph);
-          return entry ? matchesFilter(entry) : true;
-        }),
-      ),
-    [visibleMessages, unitsOf, normalizedQuery, messageData, matchesFilter],
+      visibleMessages.flatMap((message) => {
+        const allowed = normalizedQuery
+          ? new Set(getEntries(message).filter(matchesFilter).map((entry) => entry.key))
+          : null;
+        return unitsOf(message).filter((unit) => !allowed || allowed.has(unit.paragraph));
+      }),
+    [visibleMessages, unitsOf, normalizedQuery, matchesFilter],
   );
   const currentTurnSelectedCount = useMemo(
     () => visibleUnits.filter((unit) => selected.has(unit.key)).length,
@@ -384,18 +487,24 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         if (!entry) return;
         event.preventDefault();
         event.stopPropagation();
-        if (entry.codeLines.length > 0 && codeLineMode.has(entry.key)) {
-          toggle(entry.codeLines[0].key);
-        } else if (granularity === "sentence" && entry.sentences.length > 1) {
-          const allPickedInEntry = entry.sentences.every((s) => selected.has(s.key));
-          setSelected((curr) => {
-            const next = new Set(curr);
-            for (const s of entry.sentences) {
-              if (allPickedInEntry) next.delete(s.key);
-              else next.add(s.key);
-            }
-            return next;
-          });
+        if (entry.canPickLines && codeLineMode.has(entry.key)) {
+          const lines = getCodeLines(entry);
+          if (lines.length) toggle(lines[0].key);
+        } else if (granularity === "sentence") {
+          const sentences = getSentences(entry);
+          if (sentences.length > 1) {
+            const allPickedInEntry = sentences.every((s) => selected.has(s.key));
+            setSelected((curr) => {
+              const next = new Set(curr);
+              for (const s of sentences) {
+                if (allPickedInEntry) next.delete(s.key);
+                else next.add(s.key);
+              }
+              return next;
+            });
+          } else {
+            toggle(entry.key);
+          }
         } else {
           toggle(entry.key);
         }
@@ -559,10 +668,15 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   };
 
   const renderMessage = (message: ReplyMessage) =>
-    (messageData.get(message.key)?.entries ?? [])
+    getEntries(message)
       .filter(matchesFilter)
       .map((entry) => {
         const isFocused = focusedKey === entry.key;
+        const isCodeLineActive = entry.canPickLines && codeLineMode.has(entry.key);
+        const needsSubSelected =
+          isCodeLineActive ||
+          (granularity === "sentence" &&
+            (entry.block.kind === "text" || entry.block.kind === "list" || entry.block.kind === "quote"));
         const node = (
           <DocBlockView
             key={entry.key}
@@ -570,8 +684,9 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             palette={palette}
             entry={entry}
             granularity={granularity}
-            selected={selected}
-            codeLineActive={codeLineMode.has(entry.key)}
+            picked={selected.has(entry.key)}
+            subSelected={needsSubSelected ? selected : EMPTY_SET}
+            codeLineActive={isCodeLineActive}
             focused={isFocused}
             selectedBadge={t("sheet.selectedBadge")}
             pickLinesLabel={t("sheet.pickLines")}
@@ -781,12 +896,13 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
  * - Sentence mode (for prose, list items, and blockquotes): preserves the exact paragraph and
  *   nested list structure and highlights tapped sentences inline like a highlighter pen.
  */
-function DocBlockView({
+const DocBlockView = memo(function DocBlockView({
   theme,
   palette,
   entry,
   granularity,
-  selected,
+  picked,
+  subSelected,
   codeLineActive,
   focused,
   selectedBadge,
@@ -799,7 +915,8 @@ function DocBlockView({
   palette: SheetPalette;
   entry: BlockEntry;
   granularity: Granularity;
-  selected: ReadonlySet<string>;
+  picked: boolean;
+  subSelected: ReadonlySet<string>;
   codeLineActive: boolean;
   focused: boolean;
   selectedBadge: string;
@@ -809,14 +926,14 @@ function DocBlockView({
   onToggleCodeLines(entry: BlockEntry): void;
 }) {
   const colors = theme.colors;
-  const { block, sentences, codeLines } = entry;
+  const { block, canPickLines } = entry;
   const isSentenceFlow =
     granularity === "sentence" && (block.kind === "text" || block.kind === "list" || block.kind === "quote");
 
   if (block.kind === "code") {
-    const canPickLines = codeLines.length >= MIN_CODE_LINES_FOR_PICKER;
     if (canPickLines && codeLineActive) {
-      const pickedLines = codeLines.filter((line) => selected.has(line.key)).length;
+      const codeLines = getCodeLines(entry);
+      const pickedLines = codeLines.filter((line) => subSelected.has(line.key)).length;
       return (
         <View
           style={{
@@ -866,7 +983,7 @@ function DocBlockView({
           </View>
           <View style={{ paddingVertical: 4 }}>
             {codeLines.map((line, index) => {
-              const linePicked = selected.has(line.key);
+              const linePicked = subSelected.has(line.key);
               return (
                 <Pressable
                   key={line.key}
@@ -919,7 +1036,6 @@ function DocBlockView({
       );
     }
 
-    const picked = selected.has(entry.key);
     return (
       <Pressable
         accessibilityRole="checkbox"
@@ -1005,7 +1121,6 @@ function DocBlockView({
   }
 
   if (block.kind === "table") {
-    const picked = selected.has(entry.key);
     return (
       <Pressable
         accessibilityRole="checkbox"
@@ -1041,7 +1156,6 @@ function DocBlockView({
   }
 
   if (block.kind === "heading") {
-    const picked = selected.has(entry.key);
     const level = block.level ?? 3;
     const fontSize = level === 1 ? 15.5 : level === 2 ? 14.5 : 13.5;
     return (
@@ -1075,15 +1189,14 @@ function DocBlockView({
         theme={theme}
         palette={palette}
         block={block}
-        sentences={sentences}
-        selected={selected}
+        sentences={getSentences(entry)}
+        selected={subSelected}
         onToggle={onToggle}
       />
     );
   }
 
   // Paragraph mode: text, list, or blockquote selected as one unit.
-  const picked = selected.has(entry.key);
 
   if (block.kind === "quote") {
     return (
@@ -1194,13 +1307,13 @@ function DocBlockView({
       </Text>
     </Pressable>
   );
-}
+});
 
 /**
  * Sentence-mode highlighter view: keeps paragraph, list indentation, hanging markers, and
  * blockquotes intact while letting the user tap individual sentences to highlight them in place.
  */
-function SentenceFlowBlock({
+const SentenceFlowBlock = memo(function SentenceFlowBlock({
   theme,
   palette,
   block,
@@ -1319,7 +1432,7 @@ function SentenceFlowBlock({
     paddingLeft: 11,
     borderRadius: 7,
   });
-}
+});
 
 function IndentWrapper({
   depth,

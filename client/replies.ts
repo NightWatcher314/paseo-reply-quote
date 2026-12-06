@@ -83,3 +83,19 @@ export function mergeOlder(older: readonly Reply[], loaded: readonly Reply[]): R
   const seen = new Set(loaded.map((reply) => reply.key));
   return [...older.filter((reply) => !seen.has(reply.key)), ...loaded];
 }
+
+/**
+ * Merges a freshly fetched tail page into already-loaded replies: updates existing turns in place
+ * (e.g. if the latest reply finished streaming) and appends any new turns at the end.
+ */
+export function mergeNewer(loaded: readonly Reply[], fresh: readonly Reply[]): Reply[] {
+  if (!fresh.length) return [...loaded];
+  if (!loaded.length) return [...fresh];
+  const byKey = new Map(fresh.map((reply) => [reply.key, reply]));
+  const out = loaded.map((reply) => byKey.get(reply.key) ?? reply);
+  const seen = new Set(loaded.map((reply) => reply.key));
+  for (const reply of fresh) {
+    if (!seen.has(reply.key)) out.push(reply);
+  }
+  return out;
+}
