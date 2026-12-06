@@ -9,43 +9,65 @@ import {
   TextInput,
   useToast,
 } from "@getpaseo/plugin/client/ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { MAX_FOLLOW_UPS, quoteSettings, type FollowUp } from "../shared/settings";
+import {
+  DEFAULT_SHORTCUTS,
+  MAX_FOLLOW_UPS,
+  normalizeShortcutKey,
+  quoteSettings,
+  resolveDesktopEntry,
+  resolveShortcuts,
+  type DesktopEntry,
+  type FollowUp,
+  type ShortcutsConfig,
+} from "../shared/settings";
 import { defaultFollowUps, messages, phraseTemplates } from "./i18n";
+
+export interface AppliedSettings {
+  readonly followUps: readonly FollowUp[];
+  readonly desktopEntry: DesktopEntry;
+  readonly shortcuts: ShortcutsConfig;
+}
+
+export interface FollowUpSettingsProps extends PluginSurfaceProps {
+  onSettingsApplied?(applied: AppliedSettings): void;
+}
 
 interface Draft {
   /** The revision the draft was opened from; a save against a newer one is rejected. */
   readonly revision: string;
   readonly followUps: readonly FollowUp[];
+  readonly desktopEntry: DesktopEntry;
+  readonly shortcuts: ShortcutsConfig;
 }
 
-export interface FollowUpSettingsProps extends PluginSurfaceProps {
-  onDesktopPillChange?(enabled: boolean): void;
-}
-
+type SettingsTab = "phrases" | "desktop";
 type PreviewTarget = "quote" | number;
+type Colors = PluginSurfaceProps["theme"]["colors"];
 
-/** Settings → Plugins → Reply Quote: interactive phrase studio + live preview. */
-export function FollowUpSettings({ theme, onDesktopPillChange }: FollowUpSettingsProps) {
+/** Settings → Plugins → Reply Quote: tabbed phrase studio + desktop entry & shortcut controls. */
+export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsProps) {
   const { t } = useTranslation(messages);
   const toast = useToast();
   const settings = useSettings(quoteSettings);
+  const [tab, setTab] = useState<SettingsTab>("phrases");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
   const [previewTarget, setPreviewTarget] = useState<PreviewTarget>(0);
   const [saved, setSaved] = useState(false);
-  const syncRevision = useRef(false);
 
   useEffect(() => {
     if (settings.status !== "ready") return;
     if (draft === null) {
-      const initial = settings.values.followUps ?? defaultFollowUps(t);
-      setDraft({ revision: settings.revision, followUps: initial });
-      setPreviewTarget(initial.length > 0 ? 0 : "quote");
-    } else if (syncRevision.current && settings.revision !== draft.revision) {
-      syncRevision.current = false;
-      setDraft({ ...draft, revision: settings.revision });
+      const initialFollowUps = settings.values.followUps ?? defaultFollowUps(t);
+      setDraft({
+        revision: settings.revision,
+        followUps: initialFollowUps,
+        desktopEntry: resolveDesktopEntry(settings.values),
+        shortcuts: resolveShortcuts(settings.values.shortcuts),
+      });
+      setPreviewTarget(initialFollowUps.length > 0 ? 0 : "quote");
     }
   }, [settings, draft, t]);
 
@@ -65,7 +87,13 @@ export function FollowUpSettings({ theme, onDesktopPillChange }: FollowUpSetting
             actionLabel={t("settings.restore")}
             onPress={() =>
               void settings.reset().then((ok) => {
-                if (ok) onDesktopPillChange?.(false);
+                if (ok) {
+                  onSettingsApplied?.({
+                    followUps: defaultFollowUps(t),
+                    desktopEntry: "none",
+                    shortcuts: DEFAULT_SHORTCUTS,
+                  });
+                }
                 setDraft(null);
               })
             }
@@ -76,16 +104,7 @@ export function FollowUpSettings({ theme, onDesktopPillChange }: FollowUpSetting
   }
   if (!draft) return <Loading />;
 
-  const toggleDesktopPill = async (showPillOnDesktop: boolean) => {
-    syncRevision.current = true;
-    if (await settings.save({ ...settings.values, showPillOnDesktop }, settings.revision)) {
-      onDesktopPillChange?.(showPillOnDesktop);
-    } else {
-      syncRevision.current = false;
-    }
-  };
-
-  const update = (index: number, patch: Partial<FollowUp>) => {
+  const updateFollowUp = (index: number, patch: Partial<FollowUp>) => {
     setSaved(false);
     setDraft({
       ...draft,
@@ -93,7 +112,7 @@ export function FollowUpSettings({ theme, onDesktopPillChange }: FollowUpSetting
     });
   };
 
-  const move = (index: number, delta: -1 | 1) => {
+  const moveFollowUp = (index: number, delta: -1 | 1) => {
     const target = index + delta;
     if (target < 0 || target >= draft.followUps.length) return;
     setSaved(false);
@@ -107,7 +126,7 @@ export function FollowUpSettings({ theme, onDesktopPillChange }: FollowUpSetting
     else if (previewTarget === target) setPreviewTarget(index);
   };
 
-  const remove = (index: number) => {
+  const removeFollowUp = (index: number) => {
     setSaved(false);
     const next = draft.followUps.filter((_, at) => at !== index);
     setDraft({ ...draft, followUps: next });
@@ -117,483 +136,747 @@ export function FollowUpSettings({ theme, onDesktopPillChange }: FollowUpSetting
     else if (typeof previewTarget === "number" && previewTarget > index) setPreviewTarget(previewTarget - 1);
   };
 
-  const add = (initial: FollowUp = { label: "", text: "" }, openEditor = true) => {
+  const addFollowUp = (initial: FollowUp = { label: "", text: "" }, openEditor = true) => {
     if (draft.followUps.length >= MAX_FOLLOW_UPS) return;
     setSaved(false);
     const nextIndex = draft.followUps.length;
     setDraft({ ...draft, followUps: [...draft.followUps, initial] });
-    setExpandedIndex(openEditor ? nextIndex : null);
+    if (openEditor) setExpandedIndex(nextIndex);
     setPreviewTarget(nextIndex);
+  };
+
+  const setDesktopEntry = (desktopEntry: DesktopEntry) => {
+    setSaved(false);
+    setDraft({ ...draft, desktopEntry });
+  };
+
+  const updateShortcuts = (patch: Partial<ShortcutsConfig>) => {
+    setSaved(false);
+    setDraft({ ...draft, shortcuts: { ...draft.shortcuts, ...patch } });
   };
 
   const restoreDefaults = () => {
     setSaved(false);
-    const defaults = defaultFollowUps(t);
-    setDraft({ ...draft, followUps: defaults });
-    setExpandedIndex(null);
-    setPreviewTarget(defaults.length > 0 ? 0 : "quote");
+    if (tab === "desktop") {
+      setDraft({ ...draft, desktopEntry: "none", shortcuts: { ...DEFAULT_SHORTCUTS } });
+    } else {
+      const defaults = defaultFollowUps(t);
+      setDraft({ ...draft, followUps: defaults });
+      setExpandedIndex(null);
+      setPreviewTarget(defaults.length > 0 ? 0 : "quote");
+    }
   };
 
+  const currentFollowUps = settings.values.followUps ?? defaultFollowUps(t);
+  const currentDesktopEntry = resolveDesktopEntry(settings.values);
+  const currentShortcuts = resolveShortcuts(settings.values.shortcuts);
+
+  const normalizedFollowUps = draft.followUps.map((f) => ({ label: f.label.trim(), text: f.text.trim() }));
+  const normalizedShortcuts = resolveShortcuts(draft.shortcuts);
+  const incomplete = normalizedFollowUps.some((f) => !f.label || !f.text);
+  const keyConflict =
+    normalizedShortcuts.enabled &&
+    !!normalizedShortcuts.quoteKey &&
+    !!normalizedShortcuts.copyKey &&
+    normalizedShortcuts.quoteKey === normalizedShortcuts.copyKey;
+  const hasValidationError = incomplete || keyConflict;
+
+  const dirty =
+    JSON.stringify(normalizedFollowUps) !== JSON.stringify(currentFollowUps) ||
+    draft.desktopEntry !== currentDesktopEntry ||
+    JSON.stringify(normalizedShortcuts) !== JSON.stringify(currentShortcuts);
+
   const save = async () => {
-    const followUps = draft.followUps
-      .map((followUp) => ({ label: followUp.label.trim(), text: followUp.text.trim() }))
-      .filter((followUp) => followUp.label || followUp.text);
-    const hasIncomplete = followUps.some((followUp) => !followUp.label || !followUp.text);
-    if (hasIncomplete) return;
-    if (await settings.save({ ...settings.values, followUps }, draft.revision)) {
+    if (hasValidationError) return;
+    const ok = await settings.save(
+      {
+        ...settings.values,
+        followUps: normalizedFollowUps,
+        showPillOnDesktop: draft.desktopEntry === "pill",
+        desktopEntry: draft.desktopEntry,
+        shortcuts: normalizedShortcuts,
+      },
+      draft.revision,
+    );
+    if (ok) {
+      onSettingsApplied?.({
+        followUps: normalizedFollowUps,
+        desktopEntry: draft.desktopEntry,
+        shortcuts: normalizedShortcuts,
+      });
       setDraft(null);
       setExpandedIndex(null);
       setSaved(true);
-      toast.show(t("settings.saved"), { variant: "success" });
+      toast.show(t("settings.saved"));
     }
   };
 
   const discard = () => {
-    setDraft(null);
-    setExpandedIndex(null);
     setSaved(false);
-    void settings.reload();
+    setExpandedIndex(null);
+    setDraft(null);
   };
 
-  const incomplete = draft.followUps.some((followUp) => !!followUp.label.trim() !== !!followUp.text.trim());
-  const baseline = settings.values.followUps ?? defaultFollowUps(t);
-  const dirty = JSON.stringify(draft.followUps) !== JSON.stringify(baseline);
-  const templates = phraseTemplates(t);
   const atLimit = draft.followUps.length >= MAX_FOLLOW_UPS;
+  const accentTint = withAlpha(colors.accent, 0.12);
+  const accentBorder = withAlpha(colors.accent, 0.36);
+  const dangerTint = withAlpha(colors.statusDanger, 0.12);
+  const templates = phraseTemplates(t);
 
   const activePreviewPhrase =
-    typeof previewTarget === "number" && previewTarget < draft.followUps.length
-      ? draft.followUps[previewTarget]
-      : null;
+    typeof previewTarget === "number" ? draft.followUps[previewTarget] ?? null : null;
 
-  const accentTint = withAlpha(colors.accent, 0.14);
-  const accentBorder = withAlpha(colors.accent, 0.42);
-  const dangerTint = withAlpha(colors.statusDanger, 0.14);
+  const quoteKeyBadge =
+    normalizedShortcuts.enabled && normalizedShortcuts.quoteKey
+      ? normalizedShortcuts.quoteKey.toUpperCase()
+      : undefined;
+  const copyKeyBadge =
+    normalizedShortcuts.enabled &&
+    normalizedShortcuts.copyKey &&
+    normalizedShortcuts.copyKey !== normalizedShortcuts.quoteKey
+      ? normalizedShortcuts.copyKey.toUpperCase()
+      : undefined;
+
+  const floatingBarPreview = (
+    <View
+      style={{
+        flexDirection: "row",
+        flexWrap: "wrap",
+        alignItems: "center",
+        gap: 4,
+        padding: 4,
+        borderRadius: 9,
+        borderWidth: 1,
+        borderColor: colors.border,
+        backgroundColor: colors.surface0,
+        alignSelf: "flex-start",
+      }}
+    >
+      <PreviewBarPill
+        colors={colors}
+        accentTint={accentTint}
+        accentBorder={accentBorder}
+        label={t("bar.quote")}
+        shortcut={quoteKeyBadge}
+        active={previewTarget === "quote"}
+        onPress={() => setPreviewTarget("quote")}
+      />
+      <PreviewBarPill
+        colors={colors}
+        accentTint={accentTint}
+        accentBorder={accentBorder}
+        label={t("bar.copy")}
+        shortcut={copyKeyBadge}
+        active={false}
+        disabled
+      />
+      {draft.followUps.length > 0 ? (
+        <View style={{ width: 1, height: 16, backgroundColor: colors.border, marginHorizontal: 2 }} />
+      ) : null}
+      {draft.followUps.map((followUp, index) => (
+        <PreviewBarPill
+          key={`preview-${index}`}
+          colors={colors}
+          accentTint={accentTint}
+          accentBorder={accentBorder}
+          label={followUp.label.trim() || t("settings.untitled")}
+          shortcut={normalizedShortcuts.enabled && normalizedShortcuts.phraseDigits ? String(index + 1) : undefined}
+          active={previewTarget === index}
+          onPress={() => setPreviewTarget(index)}
+        />
+      ))}
+    </View>
+  );
+
+  const shortcutsModified =
+    normalizedShortcuts.enabled !== DEFAULT_SHORTCUTS.enabled ||
+    normalizedShortcuts.quoteKey !== DEFAULT_SHORTCUTS.quoteKey ||
+    normalizedShortcuts.copyKey !== DEFAULT_SHORTCUTS.copyKey ||
+    normalizedShortcuts.phraseDigits !== DEFAULT_SHORTCUTS.phraseDigits;
 
   return (
-    <View style={{ gap: 18 }}>
-      <SettingsSection title={t("settings.desktop")}>
-        <SettingsCard>
-          <SettingsSwitch
-            label={t("settings.desktopPill")}
-            hint={t("settings.desktopPillHint")}
-            value={settings.values.showPillOnDesktop}
-            disabled={settings.saving}
-            onValueChange={(value) => void toggleDesktopPill(value)}
-          />
-        </SettingsCard>
-      </SettingsSection>
-
-      {/* Interactive live preview */}
-      <SettingsSection title={t("settings.previewTitle")}>
-        <View
-          style={{
-            borderRadius: 12,
-            borderWidth: 1,
-            borderColor: colors.border,
-            backgroundColor: colors.surface1,
-            padding: 12,
-            gap: 10,
-          }}
-        >
-          {/* Floating bar mockup */}
-          <View
-            style={{
-              flexDirection: "row",
-              flexWrap: "wrap",
-              alignItems: "center",
-              gap: 4,
-              padding: 4,
-              borderRadius: 9,
-              borderWidth: 1,
-              borderColor: colors.border,
-              backgroundColor: colors.surface0,
-              alignSelf: "flex-start",
-            }}
-          >
-            <PreviewBarPill
-              colors={colors}
-              accentTint={accentTint}
-              accentBorder={accentBorder}
-              label={t("bar.quote")}
-              shortcut="Q"
-              active={previewTarget === "quote"}
-              onPress={() => setPreviewTarget("quote")}
-            />
-            <PreviewBarPill
-              colors={colors}
-              accentTint={accentTint}
-              accentBorder={accentBorder}
-              label={t("bar.copy")}
-              active={false}
-              disabled
-            />
-            {draft.followUps.length > 0 ? (
-              <View style={{ width: 1, height: 16, backgroundColor: colors.border, marginHorizontal: 2 }} />
-            ) : null}
-            {draft.followUps.map((followUp, index) => (
-              <PreviewBarPill
-                key={`preview-${index}`}
-                colors={colors}
-                accentTint={accentTint}
-                accentBorder={accentBorder}
-                label={followUp.label.trim() || t("settings.untitled")}
-                shortcut={String(index + 1)}
-                active={previewTarget === index}
-                onPress={() => setPreviewTarget(index)}
-              />
-            ))}
-          </View>
-
-          {/* Highlighted sample excerpt */}
-          <View
-            style={{
-              paddingVertical: 6,
-              paddingHorizontal: 9,
-              borderRadius: 7,
-              backgroundColor: accentTint,
-              borderLeftWidth: 2.5,
-              borderLeftColor: colors.accent,
-            }}
-          >
-            <Text style={{ color: colors.foreground, fontSize: 12.5, lineHeight: 18 }}>
-              {t("settings.previewSample")}
-            </Text>
-          </View>
-
-          {/* Simulated composer result */}
-          <View
-            style={{
-              borderRadius: 9,
-              borderWidth: 1,
-              borderColor: colors.border,
-              backgroundColor: colors.surface0,
-              padding: 10,
-              gap: 6,
-            }}
-          >
-            <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 17, fontFamily: "monospace" }}>
-              {`> ${t("settings.previewSample")}`}
-            </Text>
-            <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap" }}>
-              <Text style={{ color: colors.foreground, fontSize: 12.5, lineHeight: 18 }}>
-                {activePreviewPhrase ? activePreviewPhrase.text.trim() || t("settings.textPlaceholder") : ""}
-              </Text>
-              <View
-                style={{
-                  width: 2,
-                  height: 15,
-                  borderRadius: 1,
-                  backgroundColor: colors.accent,
-                  marginLeft: activePreviewPhrase ? 2 : 0,
-                }}
-              />
-            </View>
-          </View>
-
-          <Text style={{ color: colors.foregroundMuted, fontSize: 11.5 }}>{t("settings.previewHint")}</Text>
-        </View>
-      </SettingsSection>
-
-      {/* Interactive phrase list studio */}
-      <SettingsSection
-        title={t("settings.phrasesHeader", { count: draft.followUps.length, max: MAX_FOLLOW_UPS })}
-        trailing={
-          <Pressable
-            accessibilityRole="button"
-            disabled={atLimit}
-            onPress={() => add()}
-            style={({ pressed }) => ({
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              paddingVertical: 4,
-              paddingHorizontal: 10,
-              borderRadius: 999,
-              backgroundColor: atLimit ? colors.surface1 : pressed ? accentBorder : accentTint,
-              opacity: atLimit ? 0.45 : 1,
-            })}
-          >
-            <Icon name="Plus" size={13} color={atLimit ? colors.foregroundMuted : colors.accent} />
-            <Text style={{ color: atLimit ? colors.foregroundMuted : colors.accent, fontSize: 12, fontWeight: "600" }}>
-              {t("settings.addPhrase")}
-            </Text>
-          </Pressable>
-        }
+    <View style={{ gap: 14 }}>
+      {/* Top tab switcher */}
+      <View
+        accessibilityRole="tablist"
+        style={{
+          flexDirection: "row",
+          padding: 3,
+          borderRadius: 10,
+          backgroundColor: colors.surface2,
+          gap: 3,
+        }}
       >
-        <View style={{ gap: 8 }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: 12.5, lineHeight: 18 }}>{t("settings.intro")}</Text>
+        <TabButton
+          colors={colors}
+          icon="MessageSquareQuote"
+          label={t("settings.tabPhrases")}
+          badge={`${draft.followUps.length}/${MAX_FOLLOW_UPS}`}
+          active={tab === "phrases"}
+          onPress={() => setTab("phrases")}
+        />
+        <TabButton
+          colors={colors}
+          icon="Keyboard"
+          label={t("settings.tabDesktop")}
+          active={tab === "desktop"}
+          onPress={() => setTab("desktop")}
+        />
+      </View>
 
-          {draft.followUps.length === 0 ? (
+      {tab === "phrases" ? (
+        <>
+          {/* Interactive live preview */}
+          <SettingsSection title={t("settings.previewTitle")}>
             <View
               style={{
                 borderRadius: 12,
                 borderWidth: 1,
-                borderStyle: "dashed",
                 borderColor: colors.border,
-                paddingVertical: 20,
-                paddingHorizontal: 14,
-                alignItems: "center",
+                backgroundColor: colors.surface1,
+                padding: 12,
+                gap: 10,
               }}
             >
-              <Text style={{ color: colors.foregroundMuted, fontSize: 12.5, textAlign: "center" }}>
-                {t("settings.emptyPhrases")}
-              </Text>
+              {floatingBarPreview}
+
+              {/* Highlighted sample excerpt */}
+              <View
+                style={{
+                  paddingVertical: 6,
+                  paddingHorizontal: 9,
+                  borderRadius: 7,
+                  backgroundColor: accentTint,
+                  borderLeftWidth: 2.5,
+                  borderLeftColor: colors.accent,
+                }}
+              >
+                <Text style={{ color: colors.foreground, fontSize: 12.5, lineHeight: 18 }}>
+                  {t("settings.previewSample")}
+                </Text>
+              </View>
+
+              {/* Simulated composer result */}
+              <View
+                style={{
+                  borderRadius: 9,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  backgroundColor: colors.surface0,
+                  padding: 10,
+                  gap: 6,
+                }}
+              >
+                <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 17, fontFamily: "monospace" }}>
+                  {`> ${t("settings.previewSample")}`}
+                </Text>
+                <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap" }}>
+                  <Text style={{ color: colors.foreground, fontSize: 12.5, lineHeight: 18 }}>
+                    {activePreviewPhrase ? activePreviewPhrase.text.trim() || t("settings.textPlaceholder") : ""}
+                  </Text>
+                  <View
+                    style={{
+                      width: 2,
+                      height: 15,
+                      borderRadius: 1,
+                      backgroundColor: colors.accent,
+                      marginLeft: activePreviewPhrase ? 2 : 0,
+                    }}
+                  />
+                </View>
+              </View>
+
+              <Text style={{ color: colors.foregroundMuted, fontSize: 11.5 }}>{t("settings.previewHint")}</Text>
             </View>
-          ) : (
-            draft.followUps.map((followUp, index) => {
-              const isOpen = expandedIndex === index;
-              const isPreviewed = previewTarget === index;
-              const isIncomplete = !followUp.label.trim() || !followUp.text.trim();
-              return (
+          </SettingsSection>
+
+          {/* Interactive phrase list studio */}
+          <SettingsSection
+            title={t("settings.phrasesHeader", { count: draft.followUps.length, max: MAX_FOLLOW_UPS })}
+            trailing={
+              <Pressable
+                accessibilityRole="button"
+                disabled={atLimit}
+                onPress={() => addFollowUp()}
+                style={({ pressed }) => ({
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingVertical: 4,
+                  paddingHorizontal: 10,
+                  borderRadius: 999,
+                  backgroundColor: atLimit ? colors.surface1 : pressed ? accentBorder : accentTint,
+                  opacity: atLimit ? 0.45 : 1,
+                })}
+              >
+                <Icon name="Plus" size={13} color={atLimit ? colors.foregroundMuted : colors.accent} />
+                <Text style={{ color: atLimit ? colors.foregroundMuted : colors.accent, fontSize: 12, fontWeight: "600" }}>
+                  {t("settings.addPhrase")}
+                </Text>
+              </Pressable>
+            }
+          >
+            <View style={{ gap: 8 }}>
+              <Text style={{ color: colors.foregroundMuted, fontSize: 12.5, lineHeight: 18 }}>{t("settings.intro")}</Text>
+
+              {draft.followUps.length === 0 ? (
                 <View
-                  key={`phrase-${index}`}
                   style={{
                     borderRadius: 12,
                     borderWidth: 1,
-                    borderColor: isIncomplete
-                      ? colors.statusDanger
-                      : isOpen || isPreviewed
-                        ? accentBorder
-                        : colors.border,
-                    backgroundColor: colors.surface1,
-                    overflow: "hidden",
+                    borderStyle: "dashed",
+                    borderColor: colors.border,
+                    paddingVertical: 20,
+                    paddingHorizontal: 14,
+                    alignItems: "center",
                   }}
                 >
-                  {/* Summary header row */}
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityState={{ expanded: isOpen }}
-                    onPress={() => {
-                      setExpandedIndex(isOpen ? null : index);
-                      setPreviewTarget(index);
-                    }}
-                    style={({ pressed }) => ({
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 10,
-                      paddingVertical: 10,
-                      paddingHorizontal: 12,
-                      backgroundColor: pressed ? colors.surface2 : "transparent",
-                    })}
-                  >
-                    {/* Shortcut keycap */}
+                  <Text style={{ color: colors.foregroundMuted, fontSize: 12.5, textAlign: "center" }}>
+                    {t("settings.emptyPhrases")}
+                  </Text>
+                </View>
+              ) : (
+                draft.followUps.map((followUp, index) => {
+                  const isOpen = expandedIndex === index;
+                  const isPreviewed = previewTarget === index;
+                  const isIncomplete = !followUp.label.trim() || !followUp.text.trim();
+                  const showDigit = normalizedShortcuts.enabled && normalizedShortcuts.phraseDigits;
+                  return (
                     <View
+                      key={`phrase-${index}`}
                       style={{
-                        width: 24,
-                        height: 24,
-                        borderRadius: 6,
+                        borderRadius: 12,
                         borderWidth: 1,
-                        borderColor: isPreviewed ? accentBorder : colors.border,
-                        backgroundColor: isPreviewed ? accentTint : colors.surface0,
-                        alignItems: "center",
-                        justifyContent: "center",
+                        borderColor: isIncomplete
+                          ? colors.statusDanger
+                          : isOpen || isPreviewed
+                            ? accentBorder
+                            : colors.border,
+                        backgroundColor: colors.surface1,
+                        overflow: "hidden",
                       }}
                     >
-                      <Text
-                        style={{
-                          color: isPreviewed ? colors.accent : colors.foregroundMuted,
-                          fontSize: 12,
-                          fontWeight: "700",
-                          fontFamily: "monospace",
-                        }}
-                      >
-                        {index + 1}
-                      </Text>
-                    </View>
-
-                    {/* Label + snippet */}
-                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                        <Text
-                          numberOfLines={1}
-                          style={{
-                            color: followUp.label.trim() ? colors.foreground : colors.foregroundMuted,
-                            fontSize: 13.5,
-                            fontWeight: "600",
-                            flexShrink: 1,
-                          }}
-                        >
-                          {followUp.label.trim() || t("settings.untitled")}
-                        </Text>
-                        {isIncomplete ? (
-                          <View
-                            style={{
-                              paddingHorizontal: 6,
-                              paddingVertical: 1,
-                              borderRadius: 999,
-                              backgroundColor: dangerTint,
-                            }}
-                          >
-                            <Text style={{ color: colors.statusDanger, fontSize: 10.5, fontWeight: "600" }}>
-                              {t("settings.incompleteBadge")}
-                            </Text>
-                          </View>
-                        ) : null}
-                      </View>
-                      <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12 }}>
-                        {followUp.text.trim() || t("settings.textPlaceholder")}
-                      </Text>
-                    </View>
-
-                    {/* Reorder + expand + delete actions */}
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-                      <IconBtn
-                        colors={colors}
-                        icon="ChevronUp"
-                        label={t("settings.moveUp")}
-                        disabled={index === 0}
-                        onPress={() => move(index, -1)}
-                      />
-                      <IconBtn
-                        colors={colors}
-                        icon="ChevronDown"
-                        label={t("settings.moveDown")}
-                        disabled={index === draft.followUps.length - 1}
-                        onPress={() => move(index, 1)}
-                      />
-                      <IconBtn
-                        colors={colors}
-                        icon={isOpen ? "Check" : "Pencil"}
-                        label={isOpen ? t("settings.done") : t("settings.edit")}
-                        tint={isOpen ? colors.accent : undefined}
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded: isOpen }}
                         onPress={() => {
                           setExpandedIndex(isOpen ? null : index);
                           setPreviewTarget(index);
                         }}
-                      />
-                      <IconBtn
-                        colors={colors}
-                        icon="Trash2"
-                        label={t("settings.removePhrase")}
-                        tint={colors.statusDanger}
-                        onPress={() => remove(index)}
-                      />
-                    </View>
-                  </Pressable>
+                        style={({ pressed }) => ({
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 10,
+                          paddingVertical: 10,
+                          paddingHorizontal: 12,
+                          backgroundColor: pressed ? colors.surface2 : "transparent",
+                        })}
+                      >
+                        <View
+                          style={{
+                            width: 24,
+                            height: 24,
+                            borderRadius: 6,
+                            borderWidth: 1,
+                            borderColor: isPreviewed ? accentBorder : colors.border,
+                            backgroundColor: isPreviewed ? accentTint : colors.surface0,
+                            alignItems: "center",
+                            justifyContent: "center",
+                            opacity: showDigit ? 1 : 0.45,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              color: isPreviewed ? colors.accent : colors.foregroundMuted,
+                              fontSize: 12,
+                              fontWeight: "700",
+                              fontFamily: "monospace",
+                            }}
+                          >
+                            {index + 1}
+                          </Text>
+                        </View>
 
-                  {/* Inline editor drawer */}
-                  {isOpen ? (
-                    <View
+                        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                            <Text
+                              numberOfLines={1}
+                              style={{
+                                color: followUp.label.trim() ? colors.foreground : colors.foregroundMuted,
+                                fontSize: 13.5,
+                                fontWeight: "600",
+                                flexShrink: 1,
+                              }}
+                            >
+                              {followUp.label.trim() || t("settings.untitled")}
+                            </Text>
+                            {isIncomplete ? (
+                              <View
+                                style={{
+                                  paddingHorizontal: 6,
+                                  paddingVertical: 1,
+                                  borderRadius: 999,
+                                  backgroundColor: dangerTint,
+                                }}
+                              >
+                                <Text style={{ color: colors.statusDanger, fontSize: 10.5, fontWeight: "600" }}>
+                                  {t("settings.incompleteBadge")}
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+                          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12 }}>
+                            {followUp.text.trim() || t("settings.textPlaceholder")}
+                          </Text>
+                        </View>
+
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+                          <IconBtn
+                            colors={colors}
+                            icon="ChevronUp"
+                            label={t("settings.moveUp")}
+                            disabled={index === 0}
+                            onPress={() => moveFollowUp(index, -1)}
+                          />
+                          <IconBtn
+                            colors={colors}
+                            icon="ChevronDown"
+                            label={t("settings.moveDown")}
+                            disabled={index === draft.followUps.length - 1}
+                            onPress={() => moveFollowUp(index, 1)}
+                          />
+                          <IconBtn
+                            colors={colors}
+                            icon={isOpen ? "Check" : "Pencil"}
+                            label={isOpen ? t("settings.done") : t("settings.edit")}
+                            tint={isOpen ? colors.accent : undefined}
+                            onPress={() => {
+                              setExpandedIndex(isOpen ? null : index);
+                              setPreviewTarget(index);
+                            }}
+                          />
+                          <IconBtn
+                            colors={colors}
+                            icon="Trash2"
+                            label={t("settings.removePhrase")}
+                            tint={colors.statusDanger}
+                            onPress={() => removeFollowUp(index)}
+                          />
+                        </View>
+                      </Pressable>
+
+                      {isOpen ? (
+                        <View
+                          style={{
+                            borderTopWidth: 1,
+                            borderTopColor: colors.border,
+                            backgroundColor: colors.surface0,
+                            padding: 12,
+                            gap: 10,
+                          }}
+                        >
+                          <View style={{ gap: 4 }}>
+                            <Text style={{ color: colors.foregroundMuted, fontSize: 11.5, fontWeight: "600" }}>
+                              {t("settings.label")}
+                            </Text>
+                            <TextInput
+                              value={followUp.label}
+                              onChangeText={(label) => updateFollowUp(index, { label })}
+                              placeholder={t("settings.labelPlaceholder")}
+                              placeholderTextColor={colors.foregroundMuted}
+                              style={{
+                                color: colors.foreground,
+                                backgroundColor: colors.surface1,
+                                borderColor: colors.border,
+                                borderWidth: 1,
+                                borderRadius: 8,
+                                paddingVertical: 8,
+                                paddingHorizontal: 10,
+                                fontSize: 13.5,
+                              }}
+                            />
+                          </View>
+                          <View style={{ gap: 4 }}>
+                            <Text style={{ color: colors.foregroundMuted, fontSize: 11.5, fontWeight: "600" }}>
+                              {t("settings.text")}
+                            </Text>
+                            <TextInput
+                              value={followUp.text}
+                              onChangeText={(text) => updateFollowUp(index, { text })}
+                              placeholder={t("settings.textPlaceholder")}
+                              placeholderTextColor={colors.foregroundMuted}
+                              multiline
+                              textAlignVertical="top"
+                              style={{
+                                minHeight: 62,
+                                color: colors.foreground,
+                                backgroundColor: colors.surface1,
+                                borderColor: colors.border,
+                                borderWidth: 1,
+                                borderRadius: 8,
+                                paddingVertical: 8,
+                                paddingHorizontal: 10,
+                                fontSize: 13.5,
+                                lineHeight: 19,
+                              }}
+                            />
+                            <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("settings.textHint")}</Text>
+                          </View>
+                        </View>
+                      ) : null}
+                    </View>
+                  );
+                })
+              )}
+            </View>
+          </SettingsSection>
+
+          {/* One-tap quick templates */}
+          <SettingsSection title={t("settings.templatesTitle")}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              {templates.map((template) => {
+                const exists = draft.followUps.some(
+                  (item) =>
+                    item.label.trim().toLowerCase() === template.label.toLowerCase() ||
+                    item.text.trim().toLowerCase() === template.text.toLowerCase(),
+                );
+                const disabled = exists || atLimit;
+                return (
+                  <Pressable
+                    key={template.label}
+                    accessibilityRole="button"
+                    disabled={disabled}
+                    onPress={() => addFollowUp(template, false)}
+                    style={({ pressed }) => ({
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 5,
+                      paddingVertical: 6,
+                      paddingHorizontal: 11,
+                      borderRadius: 999,
+                      borderWidth: 1,
+                      borderColor: exists ? colors.border : pressed ? accentBorder : colors.border,
+                      backgroundColor: exists ? colors.surface0 : pressed ? accentTint : colors.surface1,
+                      opacity: disabled ? 0.5 : 1,
+                    })}
+                  >
+                    <Icon
+                      name={exists ? "Check" : "Plus"}
+                      size={12}
+                      color={exists ? colors.foregroundMuted : colors.accent}
+                    />
+                    <Text
                       style={{
-                        borderTopWidth: 1,
-                        borderTopColor: colors.border,
-                        backgroundColor: colors.surface0,
-                        padding: 12,
-                        gap: 10,
+                        color: exists ? colors.foregroundMuted : colors.foreground,
+                        fontSize: 12.5,
+                        fontWeight: "500",
                       }}
                     >
-                      <View style={{ gap: 4 }}>
-                        <Text style={{ color: colors.foregroundMuted, fontSize: 11.5, fontWeight: "600" }}>
-                          {t("settings.label")}
-                        </Text>
-                        <TextInput
-                          value={followUp.label}
-                          onChangeText={(label) => update(index, { label })}
-                          placeholder={t("settings.labelPlaceholder")}
-                          placeholderTextColor={colors.foregroundMuted}
-                          style={{
-                            color: colors.foreground,
-                            backgroundColor: colors.surface1,
-                            borderColor: colors.border,
-                            borderWidth: 1,
-                            borderRadius: 8,
-                            paddingVertical: 8,
-                            paddingHorizontal: 10,
-                            fontSize: 13.5,
-                          }}
+                      {template.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </SettingsSection>
+        </>
+      ) : (
+        <>
+          {/* Desktop entry 3-way selector */}
+          <SettingsSection title={t("settings.desktopEntryTitle")}>
+            <View style={{ gap: 8 }}>
+              <Text style={{ color: colors.foregroundMuted, fontSize: 12.5, lineHeight: 18 }}>
+                {t("settings.desktopEntryHint")}
+              </Text>
+              <View style={{ gap: 7 }}>
+                {(
+                  [
+                    {
+                      value: "none",
+                      icon: "MousePointerClick",
+                      title: t("settings.entryNone"),
+                      hint: t("settings.entryNoneHint"),
+                    },
+                    {
+                      value: "header",
+                      icon: "PanelTop",
+                      title: t("settings.entryHeader"),
+                      hint: t("settings.entryHeaderHint"),
+                    },
+                    {
+                      value: "pill",
+                      icon: "TextQuote",
+                      title: t("settings.entryPill"),
+                      hint: t("settings.entryPillHint"),
+                    },
+                  ] as const
+                ).map((option) => {
+                  const selected = draft.desktopEntry === option.value;
+                  return (
+                    <Pressable
+                      key={option.value}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: selected }}
+                      onPress={() => setDesktopEntry(option.value)}
+                      style={({ pressed }) => ({
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 11,
+                        paddingVertical: 10,
+                        paddingHorizontal: 12,
+                        borderRadius: 11,
+                        borderWidth: 1,
+                        borderColor: selected ? accentBorder : colors.border,
+                        backgroundColor: selected ? accentTint : pressed ? colors.surface2 : colors.surface1,
+                      })}
+                    >
+                      <View
+                        style={{
+                          width: 30,
+                          height: 30,
+                          borderRadius: 8,
+                          alignItems: "center",
+                          justifyContent: "center",
+                          backgroundColor: selected ? colors.surface0 : colors.surface2,
+                        }}
+                      >
+                        <Icon
+                          name={option.icon}
+                          size={15}
+                          color={selected ? colors.accent : colors.foregroundMuted}
                         />
                       </View>
-                      <View style={{ gap: 4 }}>
-                        <Text style={{ color: colors.foregroundMuted, fontSize: 11.5, fontWeight: "600" }}>
-                          {t("settings.text")}
+                      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                        <Text style={{ color: colors.foreground, fontSize: 13.5, fontWeight: "600" }}>
+                          {option.title}
                         </Text>
-                        <TextInput
-                          value={followUp.text}
-                          onChangeText={(text) => update(index, { text })}
-                          placeholder={t("settings.textPlaceholder")}
-                          placeholderTextColor={colors.foregroundMuted}
-                          multiline
-                          textAlignVertical="top"
-                          style={{
-                            minHeight: 62,
-                            color: colors.foreground,
-                            backgroundColor: colors.surface1,
-                            borderColor: colors.border,
-                            borderWidth: 1,
-                            borderRadius: 8,
-                            paddingVertical: 8,
-                            paddingHorizontal: 10,
-                            fontSize: 13.5,
-                            lineHeight: 19,
-                          }}
-                        />
-                        <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("settings.textHint")}</Text>
+                        <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 16 }}>
+                          {option.hint}
+                        </Text>
                       </View>
-                    </View>
-                  ) : null}
-                </View>
-              );
-            })
-          )}
-        </View>
-      </SettingsSection>
-
-      {/* One-tap quick templates */}
-      <SettingsSection title={t("settings.templatesTitle")}>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          {templates.map((template) => {
-            const exists = draft.followUps.some(
-              (item) =>
-                item.label.trim().toLowerCase() === template.label.toLowerCase() ||
-                item.text.trim().toLowerCase() === template.text.toLowerCase(),
-            );
-            const disabled = exists || atLimit;
-            return (
-              <Pressable
-                key={template.label}
-                accessibilityRole="button"
-                disabled={disabled}
-                onPress={() => add(template, false)}
-                style={({ pressed }) => ({
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 5,
-                  paddingVertical: 6,
-                  paddingHorizontal: 11,
-                  borderRadius: 999,
-                  borderWidth: 1,
-                  borderColor: exists ? colors.border : pressed ? accentBorder : colors.border,
-                  backgroundColor: exists ? colors.surface0 : pressed ? accentTint : colors.surface1,
-                  opacity: disabled ? 0.5 : 1,
+                      <View
+                        style={{
+                          width: 18,
+                          height: 18,
+                          borderRadius: 999,
+                          borderWidth: selected ? 5 : 1.5,
+                          borderColor: selected ? colors.accent : colors.border,
+                          backgroundColor: colors.surface0,
+                        }}
+                      />
+                    </Pressable>
+                  );
                 })}
+              </View>
+            </View>
+          </SettingsSection>
+
+          {/* Keyboard shortcuts configuration */}
+          <SettingsSection
+            title={t("settings.shortcutsTitle")}
+            trailing={
+              shortcutsModified ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => updateShortcuts(DEFAULT_SHORTCUTS)}
+                  style={({ pressed }) => ({
+                    paddingVertical: 4,
+                    paddingHorizontal: 9,
+                    borderRadius: 999,
+                    backgroundColor: pressed ? colors.surface2 : colors.surface1,
+                  })}
+                >
+                  <Text style={{ color: colors.foregroundMuted, fontSize: 11.5, fontWeight: "500" }}>
+                    {t("settings.resetShortcuts")}
+                  </Text>
+                </Pressable>
+              ) : undefined
+            }
+          >
+            <View style={{ gap: 10 }}>
+              {/* Live floating bar preview showing active keycap badges */}
+              <View
+                style={{
+                  borderRadius: 11,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  backgroundColor: colors.surface1,
+                  padding: 10,
+                }}
               >
-                <Icon
-                  name={exists ? "Check" : "Plus"}
-                  size={12}
-                  color={exists ? colors.foregroundMuted : colors.accent}
+                {floatingBarPreview}
+              </View>
+
+              <SettingsCard>
+                <SettingsSwitch
+                  label={t("settings.shortcutsEnabled")}
+                  hint={t("settings.shortcutsEnabledHint")}
+                  value={draft.shortcuts.enabled}
+                  onValueChange={(enabled) => updateShortcuts({ enabled })}
                 />
-                <Text
+              </SettingsCard>
+
+              {draft.shortcuts.enabled ? (
+                <View
                   style={{
-                    color: exists ? colors.foregroundMuted : colors.foreground,
-                    fontSize: 12.5,
-                    fontWeight: "500",
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: keyConflict ? colors.statusDanger : colors.border,
+                    backgroundColor: colors.surface1,
+                    padding: 12,
+                    gap: 12,
                   }}
                 >
-                  {template.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      </SettingsSection>
+                  <KeyBindRow
+                    colors={colors}
+                    accentTint={accentTint}
+                    accentBorder={accentBorder}
+                    label={t("settings.quoteKey")}
+                    hint={t("settings.quoteKeyHint")}
+                    value={draft.shortcuts.quoteKey}
+                    presets={["q", "r", "e"]}
+                    placeholder={t("settings.keyPlaceholder")}
+                    offLabel={t("settings.keyOff")}
+                    onChange={(quoteKey) => updateShortcuts({ quoteKey })}
+                  />
+                  <View style={{ height: 1, backgroundColor: colors.border }} />
+                  <KeyBindRow
+                    colors={colors}
+                    accentTint={accentTint}
+                    accentBorder={accentBorder}
+                    label={t("settings.copyKey")}
+                    hint={t("settings.copyKeyHint")}
+                    value={draft.shortcuts.copyKey}
+                    presets={["c", "y"]}
+                    placeholder={t("settings.keyPlaceholder")}
+                    offLabel={t("settings.keyOff")}
+                    onChange={(copyKey) => updateShortcuts({ copyKey })}
+                  />
+                  {keyConflict ? (
+                    <Text style={{ color: colors.statusDanger, fontSize: 12, fontWeight: "500" }}>
+                      {t("settings.keyConflict")}
+                    </Text>
+                  ) : null}
+                  <View style={{ height: 1, backgroundColor: colors.border }} />
+                  <SettingsSwitch
+                    label={t("settings.phraseDigits")}
+                    hint={t("settings.phraseDigitsHint")}
+                    value={draft.shortcuts.phraseDigits}
+                    onValueChange={(phraseDigits) => updateShortcuts({ phraseDigits })}
+                  />
+                </View>
+              ) : null}
+            </View>
+          </SettingsSection>
+        </>
+      )}
 
-      {/* Action footer bar */}
+      {/* Unified action footer bar */}
       <View
         style={{
           borderRadius: 12,
           borderWidth: 1,
-          borderColor: incomplete || settings.saveError ? colors.statusDanger : dirty ? accentBorder : colors.border,
+          borderColor: hasValidationError || settings.saveError ? colors.statusDanger : dirty ? accentBorder : colors.border,
           backgroundColor: colors.surface1,
           padding: 12,
           gap: 10,
@@ -603,20 +886,22 @@ export function FollowUpSettings({ theme, onDesktopPillChange }: FollowUpSetting
           <View style={{ flex: 1, minWidth: 140, gap: 2 }}>
             <Text
               style={{
-                color: incomplete || settings.saveError ? colors.statusDanger : colors.foreground,
+                color: hasValidationError || settings.saveError ? colors.statusDanger : colors.foreground,
                 fontSize: 13,
                 fontWeight: "600",
               }}
             >
-              {incomplete
-                ? t("settings.incomplete")
-                : settings.saveError
-                  ? t("settings.saveFailed", { error: String(settings.saveError) })
-                  : saved && !dirty
-                    ? t("settings.saved")
-                    : dirty
-                      ? t("settings.unsaved")
-                      : t("settings.unchanged")}
+              {keyConflict
+                ? t("settings.keyConflict")
+                : incomplete
+                  ? t("settings.incomplete")
+                  : settings.saveError
+                    ? t("settings.saveFailed", { error: String(settings.saveError) })
+                    : saved && !dirty
+                      ? t("settings.saved")
+                      : dirty
+                        ? t("settings.unsaved")
+                        : t("settings.unchanged")}
             </Text>
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -628,7 +913,7 @@ export function FollowUpSettings({ theme, onDesktopPillChange }: FollowUpSetting
               colors={colors}
               label={settings.saving ? t("settings.saving") : t("settings.save")}
               primary
-              disabled={!dirty || incomplete || settings.saving}
+              disabled={!dirty || hasValidationError || settings.saving}
               onPress={() => void save()}
             />
           </View>
@@ -638,7 +923,175 @@ export function FollowUpSettings({ theme, onDesktopPillChange }: FollowUpSetting
   );
 }
 
-type Colors = PluginSurfaceProps["theme"]["colors"];
+function TabButton({
+  colors,
+  icon,
+  label,
+  badge,
+  active,
+  onPress,
+}: {
+  colors: Colors;
+  icon: string;
+  label: string;
+  badge?: string;
+  active: boolean;
+  onPress(): void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="tab"
+      accessibilityState={{ selected: active }}
+      onPress={onPress}
+      style={({ pressed }) => ({
+        flex: 1,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 6,
+        paddingVertical: 7,
+        paddingHorizontal: 10,
+        borderRadius: 7.5,
+        backgroundColor: active ? colors.surface0 : pressed ? colors.surface1 : "transparent",
+      })}
+    >
+      <Icon name={icon} size={14} color={active ? colors.accent : colors.foregroundMuted} />
+      <Text
+        numberOfLines={1}
+        style={{
+          color: active ? colors.foreground : colors.foregroundMuted,
+          fontSize: 13,
+          fontWeight: active ? "600" : "500",
+        }}
+      >
+        {label}
+      </Text>
+      {badge ? (
+        <Text
+          style={{
+            color: colors.foregroundMuted,
+            fontSize: 11,
+            fontFamily: "monospace",
+          }}
+        >
+          {badge}
+        </Text>
+      ) : null}
+    </Pressable>
+  );
+}
+
+function KeyBindRow({
+  colors,
+  accentTint,
+  accentBorder,
+  label,
+  hint,
+  value,
+  presets,
+  placeholder,
+  offLabel,
+  onChange,
+}: {
+  colors: Colors;
+  accentTint: string;
+  accentBorder: string;
+  label: string;
+  hint: string;
+  value: string;
+  presets: readonly string[];
+  placeholder: string;
+  offLabel: string;
+  onChange(next: string): void;
+}) {
+  const normalized = normalizeShortcutKey(value);
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+      <View style={{ flex: 1, minWidth: 160, gap: 2 }}>
+        <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "600" }}>{label}</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: 11.5 }}>{hint}</Text>
+      </View>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+        {presets.map((preset) => {
+          const active = normalized === preset;
+          return (
+            <Pressable
+              key={preset}
+              accessibilityRole="button"
+              onPress={() => onChange(active ? "" : preset)}
+              style={({ pressed }) => ({
+                width: 26,
+                height: 26,
+                borderRadius: 6,
+                alignItems: "center",
+                justifyContent: "center",
+                borderWidth: 1,
+                borderColor: active ? accentBorder : colors.border,
+                backgroundColor: active ? accentTint : pressed ? colors.surface2 : colors.surface0,
+              })}
+            >
+              <Text
+                style={{
+                  color: active ? colors.accent : colors.foregroundMuted,
+                  fontSize: 11.5,
+                  fontWeight: "700",
+                  fontFamily: "monospace",
+                }}
+              >
+                {preset.toUpperCase()}
+              </Text>
+            </Pressable>
+          );
+        })}
+        <TextInput
+          value={normalized ? normalized.toUpperCase() : ""}
+          onChangeText={(raw) => onChange(normalizeShortcutKey(raw))}
+          placeholder={placeholder}
+          placeholderTextColor={colors.foregroundMuted}
+          autoCapitalize="characters"
+          autoCorrect={false}
+          maxLength={2}
+          style={{
+            width: 38,
+            height: 30,
+            textAlign: "center",
+            color: normalized ? colors.accent : colors.foregroundMuted,
+            backgroundColor: colors.surface0,
+            borderColor: normalized ? accentBorder : colors.border,
+            borderWidth: 1,
+            borderRadius: 7,
+            fontSize: 13,
+            fontWeight: "700",
+            fontFamily: "monospace",
+            paddingVertical: 0,
+            paddingHorizontal: 4,
+          }}
+        />
+        {normalized ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={offLabel}
+            onPress={() => onChange("")}
+            style={({ pressed }) => ({
+              width: 24,
+              height: 24,
+              borderRadius: 6,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: pressed ? colors.surface2 : "transparent",
+            })}
+          >
+            <Icon name="X" size={13} color={colors.foregroundMuted} />
+          </Pressable>
+        ) : (
+          <Text style={{ color: colors.foregroundMuted, fontSize: 11, minWidth: 24, textAlign: "center" }}>
+            {offLabel}
+          </Text>
+        )}
+      </View>
+    </View>
+  );
+}
 
 function PreviewBarPill({
   colors,

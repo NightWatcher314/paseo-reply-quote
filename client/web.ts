@@ -1,5 +1,5 @@
 import { Platform } from "react-native";
-import type { FollowUp } from "../shared/settings";
+import type { FollowUp, ShortcutsConfig } from "../shared/settings";
 import { toBlockquote, wrapFencedCode } from "./blocks";
 
 // This plugin typechecks without the DOM library. Declare only what this module uses.
@@ -112,6 +112,8 @@ export interface SelectionQuoteHandlers {
   copy(text: string): Promise<void>;
   /** The follow-up buttons to show, as last loaded. */
   followUps(): readonly FollowUp[];
+  /** Current desktop keyboard shortcut configuration. */
+  shortcuts(): ShortcutsConfig;
   /** Called when the bar opens, to pick up edited follow-ups for the next time. */
   refresh(): void;
   /** Bar text in the app's current language. */
@@ -192,10 +194,14 @@ export function installSelectionQuote(handlers: SelectionQuoteHandlers): () => v
     hide();
     handlers.refresh();
     current = picked;
+    const sc = handlers.shortcuts();
+    const quoteKey = sc.enabled && sc.quoteKey ? sc.quoteKey : undefined;
+    const copyKey = sc.enabled && sc.copyKey && sc.copyKey !== sc.quoteKey ? sc.copyKey : undefined;
     items = [
-      { label: handlers.text("quote"), key: "q", run: () => quote(picked, "") },
+      { label: handlers.text("quote"), key: quoteKey, run: () => quote(picked, "") },
       {
         label: handlers.text("copy"),
+        key: copyKey,
         run: async () => {
           await handlers.copy(picked.text);
           notify(handlers.text("copied"));
@@ -203,7 +209,7 @@ export function installSelectionQuote(handlers: SelectionQuoteHandlers): () => v
       },
       ...handlers.followUps().map((followUp, index) => ({
         label: followUp.label,
-        key: String(index + 1),
+        key: sc.enabled && sc.phraseDigits ? String(index + 1) : undefined,
         divide: index === 0,
         run: () => quote(picked, followUp.text),
       })),
@@ -462,6 +468,13 @@ function agentIdOf(element: DomElement): string | null {
     if (tab) return tab.getAttribute("data-testid")?.slice(AGENT_TAB_PREFIX.length) ?? null;
   }
   return null;
+}
+
+/** Fallback for workspace-level header buttons on web: finds the currently selected agent tab. */
+export function activeAgentIdFromDom(): string | null {
+  if (Platform.OS !== "web" || typeof document === "undefined") return null;
+  const tab = document.body.querySelector(AGENT_TAB_SELECTOR);
+  return tab?.getAttribute("data-testid")?.slice(AGENT_TAB_PREFIX.length) ?? null;
 }
 
 function renderBar(items: readonly BarItem[], hide: () => void): DomElement {

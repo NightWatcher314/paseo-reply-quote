@@ -5,9 +5,18 @@ import { Platform } from "react-native";
 import { defaultFollowUps, messages } from "./client/i18n";
 import { insertQuote } from "./client/insert";
 import { QuoteSheet } from "./client/quote-sheet";
-import { FollowUpSettings } from "./client/settings-screen";
+import { FollowUpSettings, type AppliedSettings } from "./client/settings-screen";
 import { installSelectionQuote } from "./client/web";
-import { quoteSettings, usableFollowUps, type FollowUp } from "./shared/settings";
+import {
+  DEFAULT_SHORTCUTS,
+  quoteSettings,
+  resolveDesktopEntry,
+  resolveShortcuts,
+  usableFollowUps,
+  type DesktopEntry,
+  type FollowUp,
+  type ShortcutsConfig,
+} from "./shared/settings";
 
 interface AgentLike {
   id: string;
@@ -17,19 +26,34 @@ interface AgentLike {
 
 export default function contribute(client: PluginClientContext) {
   let stopped = false;
-  let removeDesktopPills: (() => void) | null = null;
-  const setDesktopPill = (enabled: boolean) => {
-    if (stopped || enabled === !!removeDesktopPills) return;
-    if (enabled) {
-      removeDesktopPills = contributePills(client);
-    } else {
-      removeDesktopPills?.();
-      removeDesktopPills = null;
+  let currentDesktopEntry: DesktopEntry = "none";
+  let removeDesktopEntry: (() => void) | null = null;
+  let applyWebSettings: ((applied: AppliedSettings) => void) | null = null;
+
+  const setDesktopEntry = (entry: DesktopEntry) => {
+    if (stopped || entry === currentDesktopEntry) return;
+    removeDesktopEntry?.();
+    removeDesktopEntry = null;
+    currentDesktopEntry = entry;
+    if (entry === "pill") {
+      removeDesktopEntry = contributePills(client);
+    } else if (entry === "header") {
+      removeDesktopEntry = contributeHeaderButtons(client);
     }
   };
 
   const SettingsScreen = (props: PluginSurfaceProps) => (
-    <FollowUpSettings {...props} onDesktopPillChange={Platform.OS === "web" ? setDesktopPill : undefined} />
+    <FollowUpSettings
+      {...props}
+      onSettingsApplied={
+        Platform.OS === "web"
+          ? (applied) => {
+              setDesktopEntry(applied.desktopEntry);
+              applyWebSettings?.(applied);
+            }
+          : undefined
+      }
+    />
   );
   const removeSettings = client.addSettingsScreen({
     id: "follow-ups",
@@ -38,25 +62,40 @@ export default function contribute(client: PluginClientContext) {
     Component: SettingsScreen,
   });
   // Web and desktop quote from a bar that pops up over selected chat text, and can optionally
-  // enable the composer pill from settings. Phones and tablets always use the composer pill.
+  // enable a header button or composer pill from settings. Phones and tablets always use the pill.
   const removeQuoting =
-    Platform.OS === "web" ? contributeSelectionBar(client, setDesktopPill) : contributePills(client);
+    Platform.OS === "web"
+      ? contributeSelectionBar(client, setDesktopEntry, (fn) => {
+          applyWebSettings = fn;
+        })
+      : contributePills(client);
   return () => {
     stopped = true;
-    removeDesktopPills?.();
-    removeDesktopPills = null;
+    applyWebSettings = null;
+    removeDesktopEntry?.();
+    removeDesktopEntry = null;
     removeQuoting();
     removeSettings();
   };
 }
 
-function contributeSelectionBar(client: PluginClientContext, setDesktopPill: (enabled: boolean) => void) {
-  // The bar is plain DOM outside React, so it keeps the last phrases read and rereads them each
-  // time it opens; an edit shows up from the next selection on. Null means the user never saved
-  // any, so the defaults follow the app's language.
+function contributeSelectionBar(
+  client: PluginClientContext,
+  setDesktopEntry: (entry: DesktopEntry) => void,
+  registerApply: (fn: (applied: AppliedSettings) => void) => void,
+) {
+  // The bar is plain DOM outside React, so it keeps the last settings read and rereads them each
+  // time it opens; an edit shows up immediately after saving or from the next selection on.
   const t: Parameters<typeof defaultFollowUps>[0] = (key) => client.i18n.t(messages, key);
-  let saved: readonly FollowUp[] | null = null;
+  let savedFollowUps: readonly FollowUp[] | null = null;
+  let savedShortcuts: ShortcutsConfig = DEFAULT_SHORTCUTS;
   let reading = false;
+
+  registerApply((applied) => {
+    savedFollowUps = applied.followUps;
+    savedShortcuts = applied.shortcuts;
+  });
+
   const refresh = () => {
     if (reading) return;
     reading = true;
@@ -66,11 +105,12 @@ function contributeSelectionBar(client: PluginClientContext, setDesktopPill: (en
         if (result.status !== "ready") return;
         const parsed = quoteSettings.schema.safeParse(result.values);
         if (!parsed.success) return;
-        saved = parsed.data.followUps ?? null;
-        setDesktopPill(parsed.data.showPillOnDesktop);
+        savedFollowUps = parsed.data.followUps ?? null;
+        savedShortcuts = resolveShortcuts(parsed.data.shortcuts);
+        setDesktopEntry(resolveDesktopEntry(parsed.data));
       })
       .catch(() => {
-        // Keep the phrases already loaded.
+        // Keep the settings already loaded.
       })
       .finally(() => {
         reading = false;
@@ -85,10 +125,88 @@ function contributeSelectionBar(client: PluginClientContext, setDesktopPill: (en
       return true;
     },
     copy: copyText,
-    followUps: () => usableFollowUps(saved ?? defaultFollowUps(t)),
+    followUps: () => usableFollowUps(savedFollowUps ?? defaultFollowUps(t)),
+    shortcuts: () => savedShortcuts,
     text: (key) => client.i18n.t(messages, `bar.${key}`),
     refresh,
   });
+}
+
+function contributeHeaderButtons(client: PluginClientContext) {
+  // One icon-only header button per workspace that has at least one live agent.
+  const buttons = new Map<string, PluginButtonRegistration>();
+  const agentWorkspaces = new Map<string, string>();
+  const lifetime = new AbortController();
+  let stopped = false;
+
+  const syncWorkspaces = () => {
+    if (stopped) return;
+    const needed = new Set(agentWorkspaces.values());
+    for (const [workspaceId, reg] of [...buttons.entries()]) {
+      if (!needed.has(workspaceId)) {
+        reg.remove();
+        buttons.delete(workspaceId);
+      }
+    }
+    for (const workspaceId of needed) {
+      if (buttons.has(workspaceId)) continue;
+      const reg = client.addHeaderButton({
+        id: "reply-quote",
+        workspaceId,
+        button: {
+          title: messages.message("pill.title"),
+          icon: "TextQuote",
+          behavior: { kind: "popover", Content: QuoteSheet },
+        },
+      });
+      buttons.set(workspaceId, reg);
+    }
+  };
+
+  const upsertAgent = (agent: AgentLike) => {
+    if (!agent.workspaceId || agent.archivedAt) {
+      agentWorkspaces.delete(agent.id);
+    } else {
+      agentWorkspaces.set(agent.id, agent.workspaceId);
+    }
+    syncWorkspaces();
+  };
+
+  void client.paseo.agents
+    .list({ subscribe: {}, signal: lifetime.signal })
+    .then(({ subscription }) => {
+      subscription.subscribe({
+        snapshot: ({ entries }) => {
+          agentWorkspaces.clear();
+          for (const { agent } of entries) {
+            if (agent.workspaceId && !agent.archivedAt) agentWorkspaces.set(agent.id, agent.workspaceId);
+          }
+          syncWorkspaces();
+        },
+        update: (message) => {
+          if (message.type !== "agent_update") return;
+          const update = message.payload;
+          if (update.kind === "remove") {
+            agentWorkspaces.delete(update.agentId);
+            syncWorkspaces();
+          } else {
+            upsertAgent(update.agent);
+          }
+        },
+      });
+      return undefined;
+    })
+    .catch((error: unknown) => {
+      if (!stopped) console.error("[reply-quote] header button agent observation failed", error);
+    });
+
+  return () => {
+    stopped = true;
+    lifetime.abort();
+    for (const reg of buttons.values()) reg.remove();
+    buttons.clear();
+    agentWorkspaces.clear();
+  };
 }
 
 function contributePills(client: PluginClientContext) {
