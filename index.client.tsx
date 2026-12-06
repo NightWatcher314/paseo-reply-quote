@@ -173,7 +173,7 @@ function contributeHeaderButtons(client: PluginClientContext) {
   };
 
   void client.paseo.agents
-    .list({ subscribe: {}, signal: lifetime.signal })
+    .list({ includeBackground: true, subscribe: {}, signal: lifetime.signal })
     .then(({ subscription }) => {
       subscription.subscribe({
         snapshot: ({ entries }) => {
@@ -244,7 +244,7 @@ function contributePills(client: PluginClientContext) {
   };
 
   void client.paseo.agents
-    .list({ subscribe: {}, signal: lifetime.signal })
+    .list({ includeBackground: true, subscribe: {}, signal: lifetime.signal })
     .then(({ subscription }) => {
       subscription.subscribe({
         snapshot: ({ entries }) => {
