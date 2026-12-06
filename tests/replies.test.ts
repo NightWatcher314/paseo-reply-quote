@@ -16,10 +16,20 @@ describe("collectReplies & mergeOlder", () => {
     const replies = collectReplies(entries);
     assert.equal(replies.length, 2);
     assert.equal(replies[0].question, "First question");
+    assert.equal(replies[0].prompt?.blocks[0].text, "First question");
     assert.equal(replies[0].steps.length, 1);
-    assert.equal(replies[0].final.blocks[0].text, "Final answer 1.");
+    assert.equal(replies[0].final?.blocks[0].text, "Final answer 1.");
     assert.equal(replies[1].question, "Second question");
     assert.equal(replies[1].steps.length, 0);
+  });
+
+  it("keeps a turn that only has a user message so it can be quoted before the reply arrives", () => {
+    const replies = collectReplies([
+      { timestamp: "2026-12-07T01:02:00Z", seqStart: 10, item: { type: "user_message", messageId: "u3", text: "Pending prompt" } },
+    ]);
+    assert.equal(replies.length, 1);
+    assert.equal(replies[0].prompt?.blocks[0].text, "Pending prompt");
+    assert.equal(replies[0].final, undefined);
   });
 
   it("merges older pages in front without duplicating existing turns", () => {
@@ -56,7 +66,7 @@ describe("collectReplies & mergeOlder", () => {
 
     const merged = mergeNewer(cached, fresh);
     assert.equal(merged.length, 2);
-    assert.equal(merged[0].final.blocks[0].text, "Final Q1");
-    assert.equal(merged[1].final.blocks[0].text, "Answer Q2");
+    assert.equal(merged[0].final?.blocks[0].text, "Final Q1");
+    assert.equal(merged[1].final?.blocks[0].text, "Answer Q2");
   });
 });

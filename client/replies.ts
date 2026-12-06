@@ -7,16 +7,18 @@ export interface ReplyMessage {
 }
 
 /**
- * One agent turn: what the agent wrote in answer to one user message. `final` is its last
- * assistant message, usually the answer; `steps` are the messages it wrote earlier in the turn,
- * between tool calls.
+ * One agent turn: the incoming user/session message (`prompt`) and what the agent wrote in answer.
+ * `final` is its last assistant message, usually the answer; `steps` are the messages it wrote
+ * earlier in the turn, between tool calls.
  */
 export interface Reply {
   readonly key: string;
   readonly timestamp: string;
   /** The user message the turn answers, when it is on the page. */
   readonly question?: string;
-  readonly final: ReplyMessage;
+  /** The user/incoming message split into quotable blocks, when present on the page. */
+  readonly prompt?: ReplyMessage;
+  readonly final?: ReplyMessage;
   readonly steps: readonly ReplyMessage[];
 }
 
@@ -69,11 +71,14 @@ export function collectReplies(entries: readonly TimelineEntryLike[]): Reply[] {
   }
   const replies: Reply[] = [];
   for (const { key, timestamp, question, messages } of turns) {
+    const promptBlocks = question ? splitBlocks(question) : [];
+    const prompt: ReplyMessage | undefined =
+      promptBlocks.length > 0 ? { key: `${key}/prompt`, blocks: promptBlocks } : undefined;
     const split = messages
       .map((message) => ({ key: `${key}/${message.key}`, blocks: splitBlocks(message.text) }))
       .filter((message) => message.blocks.length > 0);
     const final = split.pop();
-    if (final) replies.push({ key, timestamp, question, final, steps: split });
+    if (final || prompt) replies.push({ key, timestamp, question, prompt, final, steps: split });
   }
   return replies;
 }

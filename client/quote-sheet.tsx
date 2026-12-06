@@ -138,6 +138,14 @@ function getCodeLines(entry: BlockEntry): readonly Unit[] {
   return cached;
 }
 
+function allMessagesOf(reply: Reply): ReplyMessage[] {
+  const list: ReplyMessage[] = [];
+  if (reply.prompt) list.push(reply.prompt);
+  list.push(...reply.steps);
+  if (reply.final) list.push(reply.final);
+  return list;
+}
+
 function messageHasSelection(messageKey: string, selected: ReadonlySet<string>): boolean {
   const prefix = `${messageKey}:`;
   for (const key of selected) {
@@ -332,7 +340,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     if (selected.size === 0 || !state?.replies.length) return EMPTY_BLOCKS;
     const picked: QuoteBlock[] = [];
     for (const reply of state.replies) {
-      for (const message of [...reply.steps, reply.final]) {
+      for (const message of allMessagesOf(reply)) {
         if (!messageHasSelection(message.key, selected)) continue;
         for (const unit of unitsOf(message)) if (selected.has(unit.key)) picked.push(unit.block);
       }
@@ -357,7 +365,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         if (current.size === 0 || !state?.replies.length) return current;
         const next = new Set<string>();
         for (const reply of state.replies) {
-          for (const message of [...reply.steps, reply.final]) {
+          for (const message of allMessagesOf(reply)) {
             if (!messageHasSelection(message.key, current)) continue;
             for (const entry of getEntries(message)) {
               if (entry.canPickLines && codeLineMode.has(entry.key)) {
@@ -407,10 +415,14 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
 
   const reply = state?.replies.length ? state.replies[state.replies.length - 1 - page] ?? null : null;
   const stepsOpen = reply ? expanded.has(reply.key) : false;
-  const visibleMessages = useMemo(
-    () => (reply ? (stepsOpen ? [...reply.steps, reply.final] : [reply.final]) : []),
-    [reply, stepsOpen],
-  );
+  const visibleMessages = useMemo(() => {
+    if (!reply) return [];
+    const list: ReplyMessage[] = [];
+    if (reply.prompt) list.push(reply.prompt);
+    if (stepsOpen) list.push(...reply.steps);
+    if (reply.final) list.push(reply.final);
+    return list;
+  }, [reply, stepsOpen]);
   const normalizedQuery = filterOpen ? filterQuery.trim().toLowerCase() : "";
   const matchesFilter = useCallback(
     (entry: BlockEntry) => !normalizedQuery || displayText(entry.block).toLowerCase().includes(normalizedQuery),
@@ -733,14 +745,6 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           />
         ) : null}
       </View>
-      {reply.question ? (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 2 }}>
-          <Icon name="CornerDownRight" size={11.5} color={colors.foregroundMuted} />
-          <Text numberOfLines={1} style={{ flex: 1, color: colors.foregroundMuted, fontSize: 11.5 }}>
-            {oneLine(reply.question)}
-          </Text>
-        </View>
-      ) : null}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 28 }}>
         <Segmented
           theme={theme}
@@ -821,8 +825,31 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     </View>
   );
 
+  const promptNodes = reply.prompt ? renderMessage(reply.prompt) : [];
   const bodyContent = (
     <>
+      {promptNodes.length > 0 ? (
+        <View
+          style={{
+            marginBottom: 6,
+            paddingVertical: 5,
+            paddingHorizontal: 5,
+            borderRadius: 9,
+            borderWidth: 1,
+            borderColor: colors.border,
+            backgroundColor: colors.surface1,
+            gap: 1,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 6, paddingBottom: 2 }}>
+            <Icon name="User" size={11} color={colors.foregroundMuted} />
+            <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
+              {t("sheet.promptLabel")}
+            </Text>
+          </View>
+          {promptNodes}
+        </View>
+      ) : null}
       {reply.steps.length ? (
         <Pressable
           accessibilityRole="button"
@@ -852,7 +879,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           ))}
         </View>
       ) : null}
-      {renderMessage(reply.final)}
+      {reply.final ? renderMessage(reply.final) : null}
       {normalizedQuery && visibleEntries.length === 0 ? (
         <Text style={{ color: colors.foregroundMuted, fontSize: 12.5, textAlign: "center", paddingVertical: 18 }}>
           {t("sheet.filterEmpty")}
