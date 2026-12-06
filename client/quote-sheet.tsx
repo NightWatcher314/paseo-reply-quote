@@ -5,11 +5,11 @@ import {
   useTranslation,
   type PluginButtonContentProps,
 } from "@getpaseo/plugin/client";
-import { Loading, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, Loading, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Pressable, Text, View, type ScrollView as NativeScrollView } from "react-native";
+import { Platform, Pressable, Text, View, type ScrollView as NativeScrollView } from "react-native";
 import { quoteSettings, usableFollowUps } from "../shared/settings";
-import { blockBody, displayText, joinBlocks, parseInline, splitSentences, type QuoteBlock } from "./blocks";
+import { blockBody, displayText, joinBlocks, parseInline, splitCodeLines, splitSentences, type QuoteBlock } from "./blocks";
 import { defaultFollowUps, messages } from "./i18n";
 import { insertQuote } from "./insert";
 import { collectReplies, mergeOlder, type Reply, type ReplyMessage } from "./replies";
@@ -41,12 +41,15 @@ interface Unit {
   readonly block: QuoteBlock;
 }
 
-/** One structural Markdown block together with its sentence-level units. */
+/** One structural Markdown block together with its sentence-level and code-line units. */
 interface BlockEntry {
   readonly key: string;
   readonly block: QuoteBlock;
   readonly sentences: readonly Unit[];
+  readonly codeLines: readonly Unit[];
 }
+
+const MIN_CODE_LINES_FOR_PICKER = 4;
 
 interface SheetPalette {
   readonly accentSoft: string;
@@ -79,6 +82,10 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   const [granularity, setGranularity] = useState<Granularity>("paragraph");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [codeLineMode, setCodeLineMode] = useState<ReadonlySet<string>>(new Set());
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filterQuery, setFilterQuery] = useState("");
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const alive = useRef(true);
   useEffect(() => () => void (alive.current = false), []);
@@ -129,7 +136,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     }
   }, [state, page, loadingOlder, fetchPage, toast, t]);
 
-  // Every message's structural entries and pickable units in both granularities.
+  // Every message's structural entries and pickable units in both granularities (plus code lines).
   const messageData = useMemo(() => {
     const byMessage = new Map<string, { entries: BlockEntry[]; paragraph: Unit[]; sentence: Unit[] }>();
     for (const reply of state?.replies ?? []) {
@@ -147,7 +154,16 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
               ? [paraUnit]
               : parts.map((part, at) => ({ key: `${key}.${at}`, paragraph: key, block: part }));
           sentence.push(...sentUnits);
-          entries.push({ key, block, sentences: sentUnits });
+          const rawCodeLines = block.kind === "code" ? splitCodeLines(block, key) : [];
+          const codeLines: Unit[] =
+            rawCodeLines.length >= MIN_CODE_LINES_FOR_PICKER
+              ? rawCodeLines.map((lineBlock, lineNo) => ({
+                  key: `${key}#L${lineNo}`,
+                  paragraph: key,
+                  block: lineBlock,
+                }))
+              : [];
+          entries.push({ key, block, sentences: sentUnits, codeLines });
         });
         byMessage.set(message.key, { entries, paragraph, sentence });
       }
@@ -156,9 +172,48 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   }, [state]);
 
   const unitsOf = useCallback(
-    (message: ReplyMessage, level: Granularity = granularity) => messageData.get(message.key)?.[level] ?? [],
-    [messageData, granularity],
+    (message: ReplyMessage, level: Granularity = granularity): Unit[] => {
+      const data = messageData.get(message.key);
+      if (!data) return [];
+      const out: Unit[] = [];
+      for (const entry of data.entries) {
+        if (entry.codeLines.length > 0 && codeLineMode.has(entry.key)) {
+          out.push(...entry.codeLines);
+        } else if (level === "sentence") {
+          out.push(...entry.sentences);
+        } else {
+          out.push({ key: entry.key, paragraph: entry.key, block: entry.block });
+        }
+      }
+      return out;
+    },
+    [messageData, granularity, codeLineMode],
   );
+
+  const toggleCodeLineMode = useCallback((entry: BlockEntry) => {
+    setCodeLineMode((current) => {
+      const next = new Set(current);
+      const enteringLineMode = !next.has(entry.key);
+      if (enteringLineMode) next.add(entry.key);
+      else next.delete(entry.key);
+      setSelected((picked) => {
+        const nextPicked = new Set(picked);
+        if (enteringLineMode) {
+          // If the whole block was selected, convert it to all lines selected so nothing is lost.
+          if (nextPicked.has(entry.key)) {
+            nextPicked.delete(entry.key);
+            for (const line of entry.codeLines) nextPicked.add(line.key);
+          }
+        } else {
+          const anyLine = entry.codeLines.some((line) => nextPicked.has(line.key));
+          for (const line of entry.codeLines) nextPicked.delete(line.key);
+          if (anyLine) nextPicked.add(entry.key);
+        }
+        return nextPicked;
+      });
+      return next;
+    });
+  }, []);
 
   const selectedBlocks = useMemo(() => {
     const picked: QuoteBlock[] = [];
@@ -179,13 +234,19 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     });
   }, []);
 
-  /** Switching keeps what was picked: a paragraph becomes all its sentences, a sentence its paragraph. */
+  /** Switching keeps what was picked: a paragraph becomes all its sentences, a sentence its paragraph, and code-line picks stay intact. */
   const switchGranularity = useCallback(
     (level: Granularity) => {
       if (level === granularity) return;
       setSelected((current) => {
         const next = new Set<string>();
         for (const byLevel of messageData.values()) {
+          for (const entry of byLevel.entries) {
+            if (entry.codeLines.length > 0 && codeLineMode.has(entry.key)) {
+              for (const line of entry.codeLines) if (current.has(line.key)) next.add(line.key);
+              continue;
+            }
+          }
           const from = byLevel[granularity];
           const to = byLevel[level];
           const paragraphs = new Set(from.filter((unit) => current.has(unit.key)).map((unit) => unit.paragraph));
@@ -195,7 +256,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
       });
       setGranularity(level);
     },
-    [granularity, messageData],
+    [granularity, messageData, codeLineMode],
   );
 
   const toggleExpanded = useCallback((key: string) => {
@@ -221,11 +282,131 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     [draft, selectedBlocks, composer, close, toast, t],
   );
 
+  const reply = state?.replies.length ? state.replies[state.replies.length - 1 - page] ?? null : null;
+  const stepsOpen = reply ? expanded.has(reply.key) : false;
+  const visibleMessages = useMemo(
+    () => (reply ? (stepsOpen ? [...reply.steps, reply.final] : [reply.final]) : []),
+    [reply, stepsOpen],
+  );
+  const normalizedQuery = filterOpen ? filterQuery.trim().toLowerCase() : "";
+  const matchesFilter = useCallback(
+    (entry: BlockEntry) => !normalizedQuery || displayText(entry.block).toLowerCase().includes(normalizedQuery),
+    [normalizedQuery],
+  );
+  const visibleEntries = useMemo(
+    () =>
+      visibleMessages.flatMap((message) =>
+        (messageData.get(message.key)?.entries ?? []).filter(matchesFilter),
+      ),
+    [visibleMessages, messageData, matchesFilter],
+  );
+  const visibleUnits = useMemo(
+    () =>
+      visibleMessages.flatMap((message) =>
+        unitsOf(message).filter((unit) => {
+          if (!normalizedQuery) return true;
+          const entry = messageData.get(message.key)?.entries.find((e) => e.key === unit.paragraph);
+          return entry ? matchesFilter(entry) : true;
+        }),
+      ),
+    [visibleMessages, unitsOf, normalizedQuery, messageData, matchesFilter],
+  );
+  const currentTurnSelectedCount = useMemo(
+    () => visibleUnits.filter((unit) => selected.has(unit.key)).length,
+    [visibleUnits, selected],
+  );
+
+  // Desktop/web keyboard navigation: ↑/↓ move focus, Space toggles block, Enter inserts, Esc closes.
+  useEffect(() => {
+    if (Platform.OS !== "web" || draft !== null || !visibleEntries.length) return;
+    const doc = (
+      globalThis as unknown as {
+        document?: {
+          activeElement?: { tagName?: string } | null;
+          addEventListener(type: string, fn: (e: KeyEventLike) => void, capture?: boolean): void;
+          removeEventListener(type: string, fn: (e: KeyEventLike) => void, capture?: boolean): void;
+        };
+      }
+    ).document;
+    if (!doc) return;
+    type KeyEventLike = {
+      key?: string;
+      ctrlKey?: boolean;
+      metaKey?: boolean;
+      altKey?: boolean;
+      isComposing?: boolean;
+      preventDefault(): void;
+      stopPropagation(): void;
+    };
+    const onKeyDown = (event: KeyEventLike) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+      const activeTag = doc.activeElement?.tagName?.toUpperCase() ?? "";
+      if (activeTag === "INPUT" || activeTag === "TEXTAREA") {
+        if (event.key === "Escape" && filterOpen) {
+          event.preventDefault();
+          setFilterOpen(false);
+          setFilterQuery("");
+        }
+        return;
+      }
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        event.stopPropagation();
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        setFocusedKey((prev) => {
+          const idx = prev ? visibleEntries.findIndex((entry) => entry.key === prev) : -1;
+          const nextIdx =
+            idx < 0
+              ? delta > 0
+                ? 0
+                : visibleEntries.length - 1
+              : (idx + delta + visibleEntries.length) % visibleEntries.length;
+          return visibleEntries[nextIdx]?.key ?? null;
+        });
+      } else if (event.key === " " && focusedKey) {
+        const entry = visibleEntries.find((candidate) => candidate.key === focusedKey);
+        if (!entry) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (entry.codeLines.length > 0 && codeLineMode.has(entry.key)) {
+          toggle(entry.codeLines[0].key);
+        } else if (granularity === "sentence" && entry.sentences.length > 1) {
+          const allPickedInEntry = entry.sentences.every((s) => selected.has(s.key));
+          setSelected((curr) => {
+            const next = new Set(curr);
+            for (const s of entry.sentences) {
+              if (allPickedInEntry) next.delete(s.key);
+              else next.add(s.key);
+            }
+            return next;
+          });
+        } else {
+          toggle(entry.key);
+        }
+      } else if (event.key === "Enter" && selectedBlocks.length > 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        void insert();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        if (filterOpen) {
+          setFilterOpen(false);
+          setFilterQuery("");
+        } else {
+          close();
+        }
+      }
+    };
+    doc.addEventListener("keydown", onKeyDown, true);
+    return () => doc.removeEventListener("keydown", onKeyDown, true);
+  }, [draft, visibleEntries, focusedKey, filterOpen, codeLineMode, granularity, selected, selectedBlocks.length, toggle, insert, close]);
+
   const scrollRef = useRef<NativeScrollView>(null);
   const scrolledKey = useRef<string | null>(null);
   const colors = theme.colors;
   const palette = useMemo(() => deriveSheetPalette(colors), [colors]);
   const count = selectedBlocks.length;
+  const otherTurnsCount = Math.max(0, count - currentTurnSelectedCount);
   const canInsert = draft !== null ? !!draft.trim() : count > 0;
   // Paseo's PluginPopoverSurface caps wide popovers at 420x440 (396px wide inside 12px padding).
   const sheetStyle = layout.compact
@@ -266,10 +447,14 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             ? t("sheet.editing")
             : granularity === "sentence"
               ? count
-                ? t("sheet.pickedSentences", { count })
+                ? otherTurnsCount > 0
+                  ? `${t("sheet.pickedSentences", { count })} · ${t("sheet.pickedOtherTurns", { count: otherTurnsCount })}`
+                  : t("sheet.pickedSentences", { count })
                 : t("sheet.pickSentences")
               : count
-                ? t("sheet.pickedParagraphs", { count })
+                ? otherTurnsCount > 0
+                  ? `${t("sheet.pickedParagraphs", { count })} · ${t("sheet.pickedOtherTurns", { count: otherTurnsCount })}`
+                  : t("sheet.pickedParagraphs", { count })
                 : t("sheet.pickParagraphs")}
         </Text>
         {draft === null ? (
@@ -333,11 +518,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     );
   }
 
-  const reply = state.replies[state.replies.length - 1 - page];
   if (!reply) return null;
-  const stepsOpen = expanded.has(reply.key);
-  const visibleMessages = stepsOpen ? [...reply.steps, reply.final] : [reply.final];
-  const visibleUnits = visibleMessages.flatMap((message) => unitsOf(message));
   const allPicked = visibleUnits.length > 0 && visibleUnits.every((unit) => selected.has(unit.key));
 
   const toggleAllVisible = () => {
@@ -352,18 +533,35 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   };
 
   const renderMessage = (message: ReplyMessage) =>
-    (messageData.get(message.key)?.entries ?? []).map((entry) => (
-      <DocBlockView
-        key={entry.key}
-        theme={theme}
-        palette={palette}
-        entry={entry}
-        granularity={granularity}
-        selected={selected}
-        selectedBadge={t("sheet.selectedBadge")}
-        onToggle={toggle}
-      />
-    ));
+    (messageData.get(message.key)?.entries ?? [])
+      .filter(matchesFilter)
+      .map((entry) => {
+        const isFocused = focusedKey === entry.key;
+        const node = (
+          <DocBlockView
+            key={entry.key}
+            theme={theme}
+            palette={palette}
+            entry={entry}
+            granularity={granularity}
+            selected={selected}
+            codeLineActive={codeLineMode.has(entry.key)}
+            focused={isFocused}
+            selectedBadge={t("sheet.selectedBadge")}
+            pickLinesLabel={t("sheet.pickLines")}
+            wholeBlockLabel={t("sheet.wholeBlock")}
+            onToggle={toggle}
+            onToggleCodeLines={toggleCodeLineMode}
+          />
+        );
+        return isFocused && entry.block.kind !== "code" ? (
+          <View key={entry.key} style={{ borderRadius: 9, borderWidth: 1, borderColor: palette.accentBorder }}>
+            {node}
+          </View>
+        ) : (
+          node
+        );
+      });
 
   const canGoOlder = page + 1 < state.replies.length || state.hasOlder;
   const hasMultipleTurns = canGoOlder || page > 0;
@@ -410,7 +608,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           </Text>
         </View>
       ) : null}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 30 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 30 }}>
         <Segmented
           theme={theme}
           value={granularity}
@@ -420,6 +618,28 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           ]}
           onChange={switchGranularity}
         />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("sheet.filterToggle")}
+          onPress={() => {
+            setFilterOpen((open) => {
+              if (open) setFilterQuery("");
+              return !open;
+            });
+          }}
+          style={({ pressed }) => ({
+            width: 28,
+            height: 28,
+            borderRadius: 7,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: filterOpen ? palette.accentSoft : pressed ? palette.pressBg : "transparent",
+            borderWidth: filterOpen ? 1 : 0,
+            borderColor: palette.accentBorder,
+          })}
+        >
+          <Icon name="Search" size={13.5} color={filterOpen ? colors.accent : colors.foregroundMuted} />
+        </Pressable>
         <View style={{ flex: 1 }} />
         {layout.compact ? (
           <>
@@ -449,6 +669,45 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           </>
         )}
       </View>
+      {filterOpen ? (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            paddingHorizontal: 9,
+            borderRadius: 8,
+            borderWidth: 1,
+            borderColor: palette.accentBorder,
+            backgroundColor: colors.surface1,
+          }}
+        >
+          <Icon name="Search" size={13} color={colors.foregroundMuted} />
+          <TextInput
+            value={filterQuery}
+            onChangeText={setFilterQuery}
+            placeholder={t("sheet.filterPlaceholder")}
+            placeholderTextColor={colors.foregroundMuted}
+            autoFocus
+            style={{
+              flex: 1,
+              minWidth: 0,
+              paddingVertical: 6,
+              color: colors.foreground,
+              fontSize: 12.5,
+            }}
+          />
+          {filterQuery ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setFilterQuery("")}
+              style={{ padding: 2 }}
+            >
+              <Icon name="X" size={13} color={colors.foregroundMuted} />
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 
@@ -484,6 +743,11 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         </View>
       ) : null}
       {renderMessage(reply.final)}
+      {normalizedQuery && visibleEntries.length === 0 ? (
+        <Text style={{ color: colors.foregroundMuted, fontSize: 12.5, textAlign: "center", paddingVertical: 18 }}>
+          {t("sheet.filterEmpty")}
+        </Text>
+      ) : null}
     </>
   );
 
@@ -528,23 +792,138 @@ function DocBlockView({
   entry,
   granularity,
   selected,
+  codeLineActive,
+  focused,
   selectedBadge,
+  pickLinesLabel,
+  wholeBlockLabel,
   onToggle,
+  onToggleCodeLines,
 }: {
   theme: Theme;
   palette: SheetPalette;
   entry: BlockEntry;
   granularity: Granularity;
   selected: ReadonlySet<string>;
+  codeLineActive: boolean;
+  focused: boolean;
   selectedBadge: string;
+  pickLinesLabel: string;
+  wholeBlockLabel: string;
   onToggle(key: string): void;
+  onToggleCodeLines(entry: BlockEntry): void;
 }) {
   const colors = theme.colors;
-  const { block, sentences } = entry;
+  const { block, sentences, codeLines } = entry;
   const isSentenceFlow =
     granularity === "sentence" && (block.kind === "text" || block.kind === "list" || block.kind === "quote");
 
   if (block.kind === "code") {
+    const canPickLines = codeLines.length >= MIN_CODE_LINES_FOR_PICKER;
+    if (canPickLines && codeLineActive) {
+      const pickedLines = codeLines.filter((line) => selected.has(line.key)).length;
+      return (
+        <View
+          style={{
+            marginVertical: 4,
+            borderRadius: 9,
+            borderWidth: 1,
+            borderColor: pickedLines > 0 || focused ? palette.accentBorder : colors.border,
+            backgroundColor: colors.surface1,
+            overflow: "hidden",
+          }}
+        >
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              paddingVertical: 6,
+              paddingHorizontal: 10,
+              borderBottomWidth: 1,
+              borderBottomColor: colors.border,
+              backgroundColor: colors.surface0,
+            }}
+          >
+            <Text
+              style={{
+                color: colors.foregroundMuted,
+                fontSize: 10.5,
+                fontWeight: "600",
+                fontFamily: "monospace",
+                textTransform: "uppercase",
+              }}
+            >
+              {block.lang ?? "code"}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => onToggleCodeLines(entry)}
+              style={({ pressed }) => ({
+                paddingHorizontal: 7,
+                paddingVertical: 2,
+                borderRadius: 999,
+                backgroundColor: pressed ? palette.pressBg : palette.accentBadgeBg,
+              })}
+            >
+              <Text style={{ color: colors.accent, fontSize: 10.5, fontWeight: "600" }}>{wholeBlockLabel}</Text>
+            </Pressable>
+          </View>
+          <View style={{ paddingVertical: 4 }}>
+            {codeLines.map((line, index) => {
+              const linePicked = selected.has(line.key);
+              return (
+                <Pressable
+                  key={line.key}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: linePicked }}
+                  aria-checked={linePicked}
+                  onPress={() => onToggle(line.key)}
+                  style={({ pressed }) => ({
+                    position: "relative",
+                    flexDirection: "row",
+                    alignItems: "flex-start",
+                    gap: 8,
+                    paddingVertical: 2,
+                    paddingHorizontal: 10,
+                    paddingLeft: 12,
+                    backgroundColor: linePicked ? palette.accentSoft : pressed ? palette.pressBg : "transparent",
+                  })}
+                >
+                  {linePicked ? <AccentBar color={colors.accent} /> : null}
+                  <Text
+                    style={{
+                      width: 24,
+                      textAlign: "right",
+                      color: linePicked ? colors.accent : colors.foregroundMuted,
+                      fontSize: 11,
+                      lineHeight: 17,
+                      fontFamily: "monospace",
+                      opacity: linePicked ? 1 : 0.65,
+                    }}
+                  >
+                    {index + 1}
+                  </Text>
+                  <Text
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      color: colors.foreground,
+                      fontSize: 12,
+                      lineHeight: 17,
+                      fontFamily: "monospace",
+                    }}
+                  >
+                    {line.block.body || " "}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      );
+    }
+
     const picked = selected.has(entry.key);
     return (
       <Pressable
@@ -560,13 +939,13 @@ function DocBlockView({
           paddingLeft: 12,
           borderRadius: 9,
           borderWidth: 1,
-          borderColor: picked ? palette.accentBorder : colors.border,
+          borderColor: picked || focused ? palette.accentBorder : colors.border,
           backgroundColor: picked ? palette.accentSoft : pressed ? palette.pressBg : colors.surface1,
         })}
       >
         {picked ? <AccentBar color={colors.accent} /> : null}
-        {block.lang || picked ? (
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
+        {block.lang || picked || canPickLines ? (
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6, marginBottom: 4 }}>
             <Text
               style={{
                 color: colors.foregroundMuted,
@@ -578,18 +957,41 @@ function DocBlockView({
             >
               {block.lang ?? ""}
             </Text>
-            {picked ? (
-              <View
-                style={{
-                  paddingHorizontal: 6,
-                  paddingVertical: 1,
-                  borderRadius: 999,
-                  backgroundColor: palette.accentBadgeBg,
-                }}
-              >
-                <Text style={{ color: colors.accent, fontSize: 10.5, fontWeight: "600" }}>{selectedBadge}</Text>
-              </View>
-            ) : null}
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              {canPickLines ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={(event) => {
+                    event.stopPropagation?.();
+                    onToggleCodeLines(entry);
+                  }}
+                  style={({ pressed }) => ({
+                    paddingHorizontal: 7,
+                    paddingVertical: 1.5,
+                    borderRadius: 999,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    backgroundColor: pressed ? palette.pressBg : colors.surface0,
+                  })}
+                >
+                  <Text style={{ color: colors.foregroundMuted, fontSize: 10.5, fontWeight: "600" }}>
+                    {pickLinesLabel}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {picked ? (
+                <View
+                  style={{
+                    paddingHorizontal: 6,
+                    paddingVertical: 1,
+                    borderRadius: 999,
+                    backgroundColor: palette.accentBadgeBg,
+                  }}
+                >
+                  <Text style={{ color: colors.accent, fontSize: 10.5, fontWeight: "600" }}>{selectedBadge}</Text>
+                </View>
+              ) : null}
+            </View>
           </View>
         ) : null}
         <Text

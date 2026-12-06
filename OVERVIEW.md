@@ -8,15 +8,16 @@ Select text in an agent's reply. A small bar matching Paseo's light or dark them
 - **Copy** copies the selection.
 - Your **phrases** (or press <kbd>1</kbd>–<kbd>9</kbd>) insert the quote followed by a line of your own, such as "Can you expand on this?". You can edit it before sending.
 
-The keys work only while the bar is showing and nothing editable has focus, so typing is never affected. When a chat is split or several tabs are open, the quote goes to the composer of the chat you selected from. You can also turn on **Show quote pill on desktop** in settings to show the **Quote** pill above the composer on desktop and web too.
+The keys work only while the bar is showing and nothing editable has focus, so typing is never affected. Selecting inside code blocks preserves fenced code (with language tags) and inline code keeps its backticks, while the floating bar wraps cleanly in narrow panes. When a chat is split or several tabs are open, the quote goes to the composer of the chat you selected from. You can also turn on **Show quote pill on desktop** in settings to show the **Quote** pill above the composer on desktop and web too (with <kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Space</kbd>, <kbd>Enter</kbd> keyboard navigation).
 
 ## On iOS and Android
 
 Phones cannot extend the system text selection menu, so the plugin adds a **Quote** pill above the composer. It opens a document-flow sheet with the agent's replies:
 
-- Pick whole **paragraphs** or individual nested list items (keeping headings, blockquotes, fenced code language badges, inline formatting, and real indentation), or switch to **sentences** to highlight individual sentences inline without breaking document structure.
+- Pick whole **paragraphs**, individual nested list items, or switch long code blocks (4+ lines) into **Pick lines** mode to quote exact line ranges with automatic Markdown fencing, or switch to **sentences** to highlight individual sentences inline without breaking document structure.
+- Filter blocks in the current turn by keyword with the search button in the header.
 - Once items are selected on mobile, an **Insert (N)** pill appears in the header for quick insertion without scrolling to the bottom.
-- Go back through earlier turns. Each turn shows the question you asked, and you can expand the earlier intermediate messages of a turn.
+- Go back through earlier turns with selections preserved across turns (with a cross-turn count in the footer). Each turn shows the question you asked, and you can expand the earlier intermediate messages of a turn.
 - **Select all** and **Clear** work on the visible turn. Nested list items normalize their indentation when quoted, and the inserted quote keeps the underlying Markdown.
 - **Edit** the quote before inserting it, or insert it with one of your phrases.
 
@@ -25,7 +26,7 @@ Phones cannot extend the system text selection menu, so the plugin adds a **Quot
 Manage plugin settings in **Settings → Plugins → Reply Quote**:
 
 - **Show quote pill on desktop**: Optionally enable the **Quote** composer pill on desktop and web.
-- **Follow-up phrases**: Your own prompts to add below a quote. You get one example phrase to start, and can rename, edit, delete, or add up to 9.
+- **Follow-up phrases**: An interactive phrase studio with live selection-bar & composer preview, up/down reordering for shortcuts <kbd>1</kbd>–<kbd>9</kbd>, inline expand-to-edit cards, and one-tap starter templates (up to 9 phrases).
 
 Settings are saved on the host, so every device connected to that host uses the same configuration.
 

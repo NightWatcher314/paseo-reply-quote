@@ -237,19 +237,22 @@ export function toBlockquote(text: string): string {
 
 /**
  * The plain Markdown text a set of selected blocks quotes, in reply order. Neighbouring sentences
- * of one block rejoin as written; contiguous list items preserve their relative nesting depth
- * without ever introducing leading 4-space code indentation on isolated child items.
+ * of one block rejoin as written; neighbouring code lines from the same code block rejoin into one
+ * fenced block; contiguous list items preserve their relative nesting depth without ever
+ * introducing leading 4-space code indentation on isolated child items.
  */
 export function joinBlocks(blocks: readonly QuoteBlock[]): string {
-  // First rejoin neighbouring sentences belonging to the same parent block.
+  // First rejoin neighbouring sentences or code lines belonging to the same parent block.
   interface Merged {
     readonly block: QuoteBlock;
     text: string;
     lastPart: number | undefined;
     readonly isListHead: boolean;
+    readonly isCodeLine: boolean;
   }
   const merged: Merged[] = [];
   for (const block of blocks) {
+    const isCodeLine = block.kind === "code" && block.group !== undefined && block.part !== undefined;
     const prev = merged[merged.length - 1];
     if (
       prev &&
@@ -257,27 +260,37 @@ export function joinBlocks(blocks: readonly QuoteBlock[]): string {
       block.group === prev.block.group &&
       block.part === (prev.lastPart ?? -2) + 1
     ) {
-      const sep =
-        block.leadingSpace !== undefined
-          ? block.leadingSpace
-            ? " "
-            : ""
-          : /[\x00-\x7f]$/.test(prev.text) && /^[\x00-\x7f]/.test(block.text)
-            ? " "
-            : "";
-      prev.text += sep + block.text;
+      if (isCodeLine) {
+        prev.text += "\n" + block.text;
+      } else {
+        const sep =
+          block.leadingSpace !== undefined
+            ? block.leadingSpace
+              ? " "
+              : ""
+            : /[\x00-\x7f]$/.test(prev.text) && /^[\x00-\x7f]/.test(block.text)
+              ? " "
+              : "";
+        prev.text += sep + block.text;
+      }
       prev.lastPart = block.part;
       continue;
     }
     const isListHead = block.kind === "list" && (block.part === undefined || block.part === 0);
-    merged.push({ block, text: block.text, lastPart: block.part, isListHead });
+    merged.push({ block, text: block.text, lastPart: block.part, isListHead, isCodeLine });
   }
 
   // Emit merged blocks; contiguous list heads normalize their minimum depth to 0 and join with "\n".
   const chunks: string[] = [];
   for (let i = 0; i < merged.length; ) {
     if (!merged[i].isListHead) {
-      chunks.push(merged[i].text);
+      const item = merged[i];
+      if (item.isCodeLine) {
+        const dedented = dedentLines(item.text.split("\n")).join("\n");
+        chunks.push(wrapFencedCode(dedented, item.block.lang));
+      } else {
+        chunks.push(item.text);
+      }
       i++;
       continue;
     }
@@ -302,6 +315,34 @@ export function joinBlocks(blocks: readonly QuoteBlock[]): string {
     i = j;
   }
   return chunks.join("\n\n");
+}
+
+/** Wraps code in a Markdown fence whose backtick length exceeds any backtick run in `code`. */
+export function wrapFencedCode(code: string, lang?: string): string {
+  let maxTicks = 2;
+  for (const match of code.matchAll(/`+/g)) {
+    if (match[0].length > maxTicks) maxTicks = match[0].length;
+  }
+  const fence = "`".repeat(maxTicks + 1);
+  return `${fence}${lang ?? ""}\n${code}\n${fence}`;
+}
+
+/**
+ * Splits a fenced code block into individual line blocks so users can pick a subset of lines
+ * without having to quote and manually trim an entire file.
+ */
+export function splitCodeLines(block: QuoteBlock, group: string): QuoteBlock[] {
+  if (block.kind !== "code") return [block];
+  const lines = blockBody(block).split("\n");
+  if (lines.length < 2) return [block];
+  return lines.map((line, part) => ({
+    kind: "code",
+    text: line,
+    body: line,
+    lang: block.lang,
+    group,
+    part,
+  }));
 }
 
 /**

@@ -25,6 +25,7 @@ export const messages = defineTranslations({
         pickedParagraphs_other: "{{count}} paragraphs selected",
         pickedSentences_one: "{{count}} sentence selected",
         pickedSentences_other: "{{count}} sentences selected",
+        pickedOtherTurns: "+{{count}} from other turns",
         edit: "Edit",
         back: "Back",
         insert: "Insert quote",
@@ -46,6 +47,11 @@ export const messages = defineTranslations({
         showSteps_other: "▸ Show {{count}} earlier messages from this turn",
         hideSteps: "▾ Hide earlier messages from this turn",
         selectedBadge: "Selected",
+        pickLines: "Pick lines",
+        wholeBlock: "Whole block",
+        filterPlaceholder: "Filter blocks in this turn…",
+        filterEmpty: "No matching blocks in this turn.",
+        filterToggle: "Filter",
       },
       settings: {
         title: "Follow-up phrases",
@@ -53,28 +59,41 @@ export const messages = defineTranslations({
         desktopPill: "Show quote pill on desktop",
         desktopPillHint: "Show the quote pill above the composer on desktop and web too",
         intro:
-          "Write your own prompts to send with a quote, such as a question you often ask. Each phrase becomes a button next to Quote and Copy: it inserts the quote, then your text below it, ready to edit before sending. Add up to 9. On desktop, press Q to quote or 1–9 to quote with a phrase. On phones, pick a phrase at the bottom of the quote sheet.",
+          "Each phrase becomes a button in the selection bar (keys 1–9 on desktop) and at the bottom of the mobile quote sheet. Reorder to assign shortcuts.",
+        previewTitle: "Live preview",
+        previewSample: "We can cache the parsed AST per revision so unchanged files skip re-indexing.",
+        previewHint: "Tap any button above to preview what gets inserted into the composer.",
+        previewEmptyComposer: "Tap Quote or a phrase button to see the inserted blockquote.",
+        phrasesHeader: "Your phrases ({{count}}/{{max}})",
+        emptyPhrases: "No phrases yet. Add one below or pick a quick template.",
+        templatesTitle: "Quick templates",
         readFailed: "Could not read settings: {{error}}",
         invalid: "The saved settings could not be read",
         phrase: "Phrase {{number}}",
         phraseWithKey: "Phrase {{number}} (key {{number}})",
+        untitled: "Untitled phrase",
+        incompleteBadge: "Incomplete",
         label: "Button label",
         labelPlaceholder: "For example: Tell me more",
         text: "Inserted text",
         textHint: "Goes below the quote, with the cursor after it",
         textPlaceholder: "For example: Can you expand on this?",
+        moveUp: "Move up",
+        moveDown: "Move down",
+        done: "Done",
+        edit: "Edit",
         removePhrase: "Remove this phrase",
         remove: "Remove",
         manage: "Manage",
-        addPhrase: "Add a phrase",
+        addPhrase: "Add phrase",
         addHint: "Up to {{max}}",
         add: "Add",
-        restorePhrases: "Restore the default phrases",
+        restorePhrases: "Restore defaults",
         restore: "Restore defaults",
         saved: "Saved",
         unsaved: "Unsaved changes",
-        unchanged: "No changes",
-        incomplete: "Every phrase needs a button label and inserted text",
+        unchanged: "All changes saved",
+        incomplete: "Every phrase needs both a button label and inserted text",
         saveFailed: "Could not save: {{error}}",
         saving: "Saving…",
         save: "Save",
@@ -83,6 +102,10 @@ export const messages = defineTranslations({
       },
       defaults: {
         more: { label: "Tell me more", text: "Can you expand on this?" },
+        why: { label: "Explain why", text: "Why is this the case? Walk me through the reasoning." },
+        test: { label: "Write a test", text: "Write a focused unit test that covers this." },
+        simpler: { label: "Simpler?", text: "Is there a simpler way to do this?" },
+        example: { label: "Give example", text: "Can you show a concrete example of this?" },
       },
     },
     "zh-CN": {
@@ -102,56 +125,74 @@ export const messages = defineTranslations({
         editing: "编辑引用内容",
         pickParagraphs: "点选要引用的段落",
         pickSentences: "点选要引用的句子",
-        pickedParagraphs_other: "已选 {{count}} 段",
-        pickedSentences_other: "已选 {{count}} 句",
+        pickedParagraphs_other: "已选 {{count}} 项",
+        pickedSentences_other: "已选 {{count}} 项",
+        pickedOtherTurns: "含其他轮次 {{count}} 项",
         edit: "编辑",
         back: "返回",
         insert: "插入引用",
         quickInsert: "插入 {{count}}",
-        followUpPrefix: "引用并接：",
+        followUpPrefix: "引用并接上：",
         paragraphs: "按段",
         sentences: "按句",
-        selectTurn: "全选",
-        clearTurn: "取消全选",
+        selectTurn: "全选本轮",
+        clearTurn: "取消本轮",
         clear: "清空",
         older: "‹ 更早",
         loading: "加载中…",
         newer: "更新 ›",
         latest: "最新回复",
-        turnsBack_other: "往前第 {{count}} 轮",
+        turnsBack_other: "前 {{count}} 轮",
         youAsked: "你问：{{question}}",
-        showSteps_other: "▸ 展开本轮过程消息（{{count}} 条）",
-        hideSteps: "▾ 收起本轮过程消息",
+        showSteps_other: "▸ 展开这一轮之前的 {{count}} 条过程消息",
+        hideSteps: "▾ 收起过程消息",
         selectedBadge: "已选",
+        pickLines: "按行选",
+        wholeBlock: "整块选",
+        filterPlaceholder: "筛选本轮内容…",
+        filterEmpty: "本轮没有匹配的内容。",
+        filterToggle: "筛选",
       },
       settings: {
         title: "追问短语",
         desktop: "桌面端",
         desktopPill: "在桌面端显示引用胶囊",
-        desktopPillHint: "桌面端和网页端的输入框上方也显示引用胶囊",
-        intro:
-          "在这里写你自己常用的追问，比如经常问的一句话。每个短语都会变成「引用」「复制」旁边的一个按钮：先插入引用，再在下面接上你写的话，可以接着改再发送。最多 9 个。桌面端按 Q 引用，按 1–9 用对应的短语引用；手机端在引用弹层底部选用。",
+        desktopPillHint: "在桌面端和网页端的输入框上方也显示「引用」胶囊",
+        intro: "每条短语都会成为悬浮条和移动端引用弹层里的快捷按钮；顺序对应桌面端快捷键 1–9，可自由调整。",
+        previewTitle: "实时效果预览",
+        previewSample: "我们可以按版本缓存解析后的 AST，未改动的文件直接跳过重建索引。",
+        previewHint: "点击上方任意按钮，即时查看插入到输入框里的真实效果。",
+        previewEmptyComposer: "点击「引用」或任意短语按钮，查看插入效果。",
+        phrasesHeader: "追问短语（{{count}}/{{max}}）",
+        emptyPhrases: "还没有短语，可以点击下方「添加短语」或直接选用快捷模板。",
+        templatesTitle: "快捷模板（点击即添加）",
         readFailed: "读取设置失败：{{error}}",
         invalid: "保存的设置无法读取",
         phrase: "短语 {{number}}",
         phraseWithKey: "短语 {{number}}（按 {{number}}）",
+        untitled: "未命名短语",
+        incompleteBadge: "未填全",
         label: "按钮名称",
         labelPlaceholder: "例如：展开说说",
         text: "插入的话",
         textHint: "接在引用下面，光标停在这句话后面",
         textPlaceholder: "例如：这段能再展开说说吗？",
+        moveUp: "上移",
+        moveDown: "下移",
+        done: "收起",
+        edit: "编辑",
         removePhrase: "删除这个短语",
         remove: "删除",
         manage: "管理",
         addPhrase: "添加短语",
         addHint: "最多 {{max}} 个",
         add: "添加",
-        restorePhrases: "恢复默认短语",
+        restorePhrases: "恢复默认",
         restore: "恢复默认",
         saved: "已保存",
         unsaved: "有未保存的修改",
-        unchanged: "没有修改",
-        incomplete: "每个短语的按钮名称和插入的话都要填",
+        unchanged: "所有修改已保存",
+        incomplete: "每条短语都需要填写按钮名称和插入的话",
         saveFailed: "保存失败：{{error}}",
         saving: "保存中…",
         save: "保存",
@@ -160,12 +201,28 @@ export const messages = defineTranslations({
       },
       defaults: {
         more: { label: "展开说说", text: "这段能再展开说说吗？" },
+        why: { label: "解释原因", text: "为什么会这样？展开讲讲背后的原因。" },
+        test: { label: "写个测试", text: "针对这段补一个聚焦的单元测试。" },
+        simpler: { label: "更简方案", text: "有没有更简单直接的实现方式？" },
+        example: { label: "举个例子", text: "能给一个具体的使用例子吗？" },
       },
     },
   },
 });
 
-type Translate = (key: "defaults.more.label" | "defaults.more.text") => string;
+type DefaultKey =
+  | "defaults.more.label"
+  | "defaults.more.text"
+  | "defaults.why.label"
+  | "defaults.why.text"
+  | "defaults.test.label"
+  | "defaults.test.text"
+  | "defaults.simpler.label"
+  | "defaults.simpler.text"
+  | "defaults.example.label"
+  | "defaults.example.text";
+
+type Translate = (key: DefaultKey) => string;
 
 /**
  * What a user gets until they save their own phrases: one example in the app's language. The
@@ -173,4 +230,15 @@ type Translate = (key: "defaults.more.label" | "defaults.more.text") => string;
  */
 export function defaultFollowUps(t: Translate): FollowUp[] {
   return [{ label: t("defaults.more.label"), text: t("defaults.more.text") }];
+}
+
+/** One-tap starter templates shown in the settings panel. */
+export function phraseTemplates(t: Translate): FollowUp[] {
+  return [
+    { label: t("defaults.more.label"), text: t("defaults.more.text") },
+    { label: t("defaults.why.label"), text: t("defaults.why.text") },
+    { label: t("defaults.test.label"), text: t("defaults.test.text") },
+    { label: t("defaults.simpler.label"), text: t("defaults.simpler.text") },
+    { label: t("defaults.example.label"), text: t("defaults.example.text") },
+  ];
 }

@@ -1,6 +1,6 @@
 import { Platform } from "react-native";
 import type { FollowUp } from "../shared/settings";
-import { toBlockquote } from "./blocks";
+import { toBlockquote, wrapFencedCode } from "./blocks";
 
 // This plugin typechecks without the DOM library. Declare only what this module uses.
 interface DomRect {
@@ -39,10 +39,18 @@ interface DomField extends DomElement {
 }
 interface DomNode {
   readonly nodeType: number;
+  readonly nodeValue?: string | null;
+  readonly tagName?: string;
   readonly parentElement: DomElement | null;
+  readonly childNodes: ArrayLike<DomNode>;
+}
+interface DomFragment {
+  readonly childNodes: ArrayLike<DomNode>;
+  querySelector?(selector: string): DomElement | null;
 }
 interface DomRange {
   getBoundingClientRect(): DomRect;
+  cloneContents(): DomFragment;
 }
 interface DomSelection {
   readonly isCollapsed: boolean;
@@ -343,19 +351,108 @@ function isEditable(element: unknown): boolean {
 function readSelection(): Picked | null {
   const selection = document.getSelection();
   if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
-  const text = selection.toString().trim();
-  if (!text) return null;
+  const raw = selection.toString().trim();
+  if (!raw) return null;
   // Both ends must sit in chat messages, so a drag that runs into the composer or sidebar is ignored.
   const anchor = messageOf(selection.anchorNode);
   const focus = messageOf(selection.focusNode);
   if (!anchor || !focus) return null;
-  return { text, agentId: agentIdOf(anchor), message: anchor, range: selection.getRangeAt(0) };
+  const range = selection.getRangeAt(0);
+  const text = extractSelectionMarkdown(selection, range, raw);
+  return { text, agentId: agentIdOf(anchor), message: anchor, range };
+}
+
+/**
+ * Preserves code structure when quoting from desktop/web:
+ * - Selections entirely inside a `<pre>` block get wrapped in a fenced code block (with language).
+ * - Inline `<code>` elements inside prose selections get wrapped in backticks.
+ */
+function extractSelectionMarkdown(selection: DomSelection, range: DomRange, fallback: string): string {
+  const anchorEl = elementOf(selection.anchorNode);
+  const focusEl = elementOf(selection.focusNode);
+  const anchorPre = anchorEl?.closest("pre") ?? null;
+  const focusPre = focusEl?.closest("pre") ?? null;
+  if (anchorPre && anchorPre === focusPre) {
+    const codeEl = anchorPre.querySelector("code") ?? anchorPre;
+    const lang = codeLanguageOf(codeEl);
+    return wrapFencedCode(selection.toString().replace(/^\n+|\n+$/g, ""), lang);
+  }
+  const anchorInlineCode = anchorEl?.closest("code") ?? null;
+  const focusInlineCode = focusEl?.closest("code") ?? null;
+  if (anchorInlineCode && anchorInlineCode === focusInlineCode && !anchorPre && !fallback.includes("\n")) {
+    return wrapInlineCode(fallback);
+  }
+  try {
+    const fragment = range.cloneContents();
+    if (!fragment.querySelector?.("code, pre")) return fallback;
+    const serialized = serializeFragment(fragment).trim();
+    return serialized || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function serializeFragment(root: { readonly childNodes: ArrayLike<DomNode> }): string {
+  let out = "";
+  const children = Array.from(root.childNodes);
+  for (const node of children) {
+    if (node.nodeType === 3) {
+      out += node.nodeValue ?? "";
+      continue;
+    }
+    if (node.nodeType !== 1) continue;
+    const tag = node.tagName?.toUpperCase() ?? "";
+    const el = node as unknown as DomElement;
+    if (tag === "BR") {
+      out += "\n";
+    } else if (tag === "PRE") {
+      const codeEl = el.querySelector("code") ?? el;
+      const body = (codeEl.textContent ?? "").replace(/^\n+|\n+$/g, "");
+      if (body) out += `\n\n${wrapFencedCode(body, codeLanguageOf(codeEl))}\n\n`;
+    } else if (tag === "CODE") {
+      const body = el.textContent ?? "";
+      out += body.includes("\n") ? wrapFencedCode(body.replace(/^\n+|\n+$/g, ""), codeLanguageOf(el)) : wrapInlineCode(body);
+    } else {
+      const inner = serializeFragment(node);
+      if (/^(P|DIV|LI|BLOCKQUOTE|H[1-6]|TR)$/.test(tag)) {
+        if (out && !out.endsWith("\n")) out += "\n";
+        out += inner;
+        if (inner && !inner.endsWith("\n")) out += "\n";
+      } else {
+        out += inner;
+      }
+    }
+  }
+  return out.replace(/\n{3,}/g, "\n\n");
+}
+
+function wrapInlineCode(code: string): string {
+  if (!code) return "";
+  let maxTicks = 0;
+  for (const match of code.matchAll(/`+/g)) {
+    if (match[0].length > maxTicks) maxTicks = match[0].length;
+  }
+  const fence = "`".repeat(maxTicks + 1);
+  const pad = code.startsWith("`") || code.endsWith("`") ? " " : "";
+  return `${fence}${pad}${code}${pad}${fence}`;
+}
+
+function codeLanguageOf(el: DomElement | null): string | undefined {
+  if (!el) return undefined;
+  const dataLang = el.getAttribute("data-language")?.trim();
+  if (dataLang) return dataLang;
+  const cls = el.getAttribute("class") ?? "";
+  const match = /(?:^|\s)(?:language|lang)-([a-zA-Z0-9_+#.-]+)/.exec(cls);
+  return match?.[1];
+}
+
+function elementOf(node: DomNode | null): DomElement | null {
+  if (!node) return null;
+  return node.nodeType === 1 ? (node as unknown as DomElement) : node.parentElement;
 }
 
 function messageOf(node: DomNode | null): DomElement | null {
-  if (!node) return null;
-  const element = node.nodeType === 1 ? (node as unknown as DomElement) : node.parentElement;
-  return element?.closest(MESSAGE_SELECTOR) ?? null;
+  return elementOf(node)?.closest(MESSAGE_SELECTOR) ?? null;
 }
 
 /** The agent whose chat holds `element`: the selected agent tab of the nearest pane that has one. */
@@ -377,6 +474,9 @@ function renderBar(items: readonly BarItem[], hide: () => void): DomElement {
     left: "0px",
     top: "0px",
     display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    maxWidth: `calc(100vw - ${GAP * 2}px)`,
     gap: "2px",
     padding: "3px",
     borderRadius: "8px",

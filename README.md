@@ -59,9 +59,9 @@ Highlight any text inside an agent's reply to reveal a theme-matched floating se
 
 ![Quote with a phrase](assets/desktop-inserted.png)
 
-Shortcuts are active only while the bar is visible and no editable field has focus. With split panes or multiple tabs, the quote always routes to the composer of the chat where you made the selection.
+Shortcuts are active only while the bar is visible and no editable field has focus. Selecting inside a code block preserves the fenced code block (with language tag), and inline code spans keep their backticks. With split panes or multiple tabs, the quote always routes to the composer of the chat where you made the selection, and the bar wraps cleanly in narrow panes.
 
-To also show the **Quote** pill above the composer on desktop and web, enable **Show quote pill on desktop** in **Settings → Plugins → Reply Quote**. On desktop it opens as a fixed-height popover scrolled to the bottom of the latest reply.
+To also show the **Quote** pill above the composer on desktop and web, enable **Show quote pill on desktop** in **Settings → Plugins → Reply Quote**. On desktop it opens as a fixed-height popover scrolled to the bottom of the latest reply, with keyboard navigation (<kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Space</kbd>, <kbd>Enter</kbd>, <kbd>Esc</kbd>).
 
 ## iOS and Android
 
@@ -72,9 +72,9 @@ Mobile operating systems do not let apps extend the native text selection menu, 
   <img src="assets/phone-inserted.png" width="300" alt="Quote inserted with a phrase">
 </p>
 
-- **Document-flow picker**: Renders replies with their original Markdown structure—headings, blockquotes, fenced code blocks with language badges, inline formatting (bold, italic, inline code), and nested lists where each item is individually selectable with real indentation. Selected items get a left accent bar and soft highlight while preserving the underlying Markdown on insert.
-- **Paragraphs and inline Sentences**: Switch between **Paragraphs** and **Sentences**. Sentence mode highlights individual sentences inline without breaking paragraphs or list indentation; adjacent sentences rejoin cleanly, and selecting nested sub-items normalizes their indentation in the blockquote.
-- **Quick insert and turn history**: Selecting items on mobile shows an **Insert (N)** pill in the header so you can insert without scrolling to the bottom. Browse earlier turns with **‹ Older**—each turn displays the prompt you sent and lets you expand intermediate messages.
+- **Document-flow picker & line-level code selection**: Renders replies with their original Markdown structure—headings, blockquotes, fenced code blocks with language badges, inline formatting (bold, italic, inline code), and nested lists where each item is individually selectable with real indentation. Long code blocks (4+ lines) offer a **Pick lines** mode with line numbers so you can quote just a few lines and automatically re-wrap them in a fenced block.
+- **Paragraphs, inline Sentences, and Filter**: Switch between **Paragraphs** and **Sentences**, or tap the search icon to filter blocks by keyword within the current turn. Sentence mode highlights individual sentences inline without breaking paragraphs or list indentation; adjacent sentences rejoin cleanly, and selecting nested sub-items normalizes their indentation in the blockquote.
+- **Quick insert and cross-turn history**: Selecting items on mobile shows an **Insert (N)** pill in the header so you can insert without scrolling to the bottom. Browse earlier turns with **‹ Older**—selections persist across turns (with an explicit cross-turn count in the footer), and each turn displays the prompt you sent and lets you expand intermediate messages.
 - **Select all, Clear, and Edit**: **Select all** and **Clear** act on the visible turn. Tap **Edit** to tweak the quote before inserting, or tap a phrase at the bottom to insert it with your prompt.
 
 ## Settings
@@ -82,7 +82,7 @@ Mobile operating systems do not let apps extend the native text selection menu, 
 Open **Settings → Plugins → Reply Quote** to configure:
 
 - **Show quote pill on desktop**: Show the **Quote** composer pill on desktop and web alongside the floating selection bar.
-- **Follow-up phrases**: Custom prompts appended below a quote, such as *"Can you expand on this?"* or *"Write a test that covers this."* Starts with one example; add up to 9.
+- **Interactive phrase studio & live preview**: Preview your floating selection bar and composer output live as you edit, reorder phrases (<kbd>1</kbd>–<kbd>9</kbd>) with up/down controls, expand any phrase inline to edit, or add starter templates in one tap (up to 9 phrases).
 
 Settings are stored on the Paseo host and shared automatically across all connected devices.
 
@@ -114,6 +114,7 @@ No. It has zero runtime dependencies, makes no external network requests, and ru
 ```bash
 npm install
 npm run typecheck
+npm test
 paseo plugin add /absolute/path/to/paseo-reply-quote
 paseo plugin reload paseo-reply-quote
 ```
@@ -129,9 +130,9 @@ paseo plugin reload paseo-reply-quote
 ### 核心特性与规格
 
 - **插件 ID**：`paseo-reply-quote`（要求 Paseo `>= 0.18.2`，零运行时依赖）
-- **桌面端和网页端**：在回复里划词选中文字，上方弹出自动适配明暗主题的悬浮工具条——支持「引用」（<kbd>Q</kbd>）、「复制」和最多 9 条自定义追问短语（<kbd>1</kbd>–<kbd>9</kbd>）。分屏或多标签页下精准插入当前对话的输入框；也可在设置中开启「在桌面端显示引用胶囊」，在桌面端同时使用引用弹层。
-- **iOS 和 Android**：针对手机无法扩展系统选区菜单的限制，在输入框上方提供「引用」胶囊。点开是以 Markdown 文档流呈现的选段弹层，保留标题、引用块、带语言标签的代码块、行内样式与嵌套列表缩进；支持「按段」与行内高亮「按句」切换（连续句子自动重拼，单选嵌套子项自动归一缩进）；顶部提供「插入 N」快捷按钮，支持「‹ 更早」跨轮次翻看与插入前编辑。
-- **多端同步与隐私**：在「设置 → 插件 → Reply Quote」中管理追问短语与桌面端胶囊开关，配置保存在 Paseo 主机上，所有设备共用。插件不发起外部网络请求，也不运行任何命令，界面跟随 App 语言支持英文和简体中文。
+- **桌面端和网页端**：在回复里划词选中文字，上方弹出自动适配明暗主题的悬浮工具条——支持「引用」（<kbd>Q</kbd>）、「复制」和最多 9 条自定义追问短语（<kbd>1</kbd>–<kbd>9</kbd>）。划选代码块或行内代码时自动保留代码围栏与反引号，窄分屏下工具条自动折行；分屏或多标签页下精准插入当前对话的输入框；也可在设置中开启「在桌面端显示引用胶囊」，在桌面端同时使用支持键盘导航（<kbd>↑</kbd>/<kbd>↓</kbd>、<kbd>Space</kbd>、<kbd>Enter</kbd>）的引用弹层。
+- **iOS 和 Android**：针对手机无法扩展系统选区菜单的限制，在输入框上方提供「引用」胶囊。点开是以 Markdown 文档流呈现的选段弹层，保留标题、引用块、带语言标签的代码块、行内样式与嵌套列表缩进；长代码块（4 行以上）支持切换「按行选」精准摘取局部代码并自动补齐围栏；支持「按段」、行内高亮「按句」与关键词筛选；顶部提供「插入 N」快捷按钮，支持「‹ 更早」跨轮次累积勾选（底部标注跨轮计数）与插入前编辑。
+- **交互式短语面板与多端同步**：在「设置 → 插件 → Reply Quote」中可实时预览悬浮条与输入框插入效果、上下调整短语顺序（对应快捷键 <kbd>1</kbd>–<kbd>9</kbd>）、原地展开编辑或一键添加快捷模板，配置保存在 Paseo 主机上，所有设备共用。插件不发起外部网络请求，也不运行任何命令，界面跟随 App 语言支持英文和简体中文。
 
 ### 安装
 
