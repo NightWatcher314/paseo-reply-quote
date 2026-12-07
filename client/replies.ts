@@ -1,4 +1,4 @@
-import { splitBlocks, type QuoteBlock } from "./blocks";
+import { displayText, splitBlocks, type QuoteBlock } from "./blocks";
 
 /** One message (prompt or assistant reply), split into quotable blocks. */
 export interface ReplyMessage {
@@ -213,4 +213,45 @@ export function mergeNewer(loaded: readonly Reply[], fresh: readonly Reply[]): R
     if (!seen.has(reply.key)) out.push(reply);
   }
   return out;
+}
+
+export interface OutlineEntry {
+  readonly key: string;
+  readonly timestamp: string;
+  /** Prompt source if the turn has a prompt; "assistant" when the turn only has assistant replies. */
+  readonly source: PromptSource | "assistant";
+  readonly sender?: string;
+  readonly extraPrompts: number;
+  /** Concise single-line preview of the prompt (or final reply when there is no prompt). */
+  readonly preview: string;
+  /** Lowercased text across prompts and final reply for fast outline search. */
+  readonly searchText: string;
+}
+
+/** Builds a prompt-delimited outline item for one turn. */
+export function buildOutlineEntry(reply: Reply): OutlineEntry {
+  const firstPrompt = reply.prompts[0];
+  const primaryBlocks = firstPrompt?.blocks ?? reply.final?.blocks ?? reply.steps[0]?.blocks ?? [];
+  const rawPreview = primaryBlocks.map((block) => displayText(block).trim()).find(Boolean) ?? "";
+  const preview = rawPreview.replace(/\s+/g, " ").trim();
+  const parts: string[] = [];
+  for (const prompt of reply.prompts) {
+    if (prompt.sender) parts.push(prompt.sender);
+    for (const block of prompt.blocks) parts.push(displayText(block));
+  }
+  for (const step of reply.steps) {
+    for (const block of step.blocks) parts.push(displayText(block));
+  }
+  if (reply.final) {
+    for (const block of reply.final.blocks) parts.push(displayText(block));
+  }
+  return {
+    key: reply.key,
+    timestamp: reply.timestamp,
+    source: firstPrompt ? firstPrompt.source : "assistant",
+    sender: firstPrompt?.sender,
+    extraPrompts: Math.max(0, reply.prompts.length - 1),
+    preview,
+    searchText: parts.join(" ").toLowerCase(),
+  };
 }

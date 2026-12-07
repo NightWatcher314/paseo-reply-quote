@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { collectReplies, mergeNewer, mergeOlder, repliesOverlap, type TimelineEntryLike } from "../client/replies.ts";
+import {
+  buildOutlineEntry,
+  collectReplies,
+  mergeNewer,
+  mergeOlder,
+  repliesOverlap,
+  type TimelineEntryLike,
+} from "../client/replies.ts";
 
 describe("collectReplies & mergeOlder", () => {
   it("groups assistant messages by user turn, separates intermediate steps, and deduplicates", () => {
@@ -199,5 +206,34 @@ describe("collectReplies & mergeOlder", () => {
 
     assert.equal(repliesOverlap(cached, fresh), false);
     assert.equal(repliesOverlap([], fresh), false);
+  });
+
+  it("builds prompt-delimited outline entries with source, preview, and search text", () => {
+    const replies = collectReplies([
+      {
+        turnId: "t1",
+        timestamp: "2026-12-07T02:00:00Z",
+        seqStart: 1,
+        item: {
+          type: "tool_call",
+          callId: "c1",
+          name: "agent_message",
+          agentMessage: { event: "message", sender: { id: "ag-2", title: "Reviewer" }, text: "## Check logs\nDetails here" },
+        },
+      },
+      { turnId: "t1", timestamp: "2026-12-07T02:00:05Z", seqStart: 2, item: { type: "assistant_message", messageId: "a1", text: "Looks good." } },
+      { turnId: "t2", timestamp: "2026-12-07T02:01:00Z", seqStart: 3, item: { type: "assistant_message", messageId: "a2", text: "Orphan reply" } },
+    ]);
+
+    const first = buildOutlineEntry(replies[0]);
+    assert.equal(first.source, "agent");
+    assert.equal(first.sender, "Reviewer");
+    assert.equal(first.preview, "Check logs");
+    assert.ok(first.searchText.includes("reviewer"));
+    assert.ok(first.searchText.includes("looks good"));
+
+    const second = buildOutlineEntry(replies[1]);
+    assert.equal(second.source, "assistant");
+    assert.equal(second.preview, "Orphan reply");
   });
 });

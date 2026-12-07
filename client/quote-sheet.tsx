@@ -19,7 +19,15 @@ import { quoteSettings, usableFollowUps } from "../shared/settings";
 import { blockBody, displayText, joinBlocks, parseInline, splitCodeLines, splitSentences, type QuoteBlock } from "./blocks";
 import { defaultFollowUps, messages } from "./i18n";
 import { insertQuote } from "./insert";
-import { collectReplies, mergeNewer, mergeOlder, repliesOverlap, type Reply, type ReplyMessage } from "./replies";
+import {
+  buildOutlineEntry,
+  collectReplies,
+  mergeNewer,
+  mergeOlder,
+  repliesOverlap,
+  type Reply,
+  type ReplyMessage,
+} from "./replies";
 import { activeAgentIdFromDom } from "./web";
 
 // Initial open only fetches the latest full turn (wholeTurns: true extends limit: 1 to the full
@@ -195,10 +203,14 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   const [codeLineMode, setCodeLineMode] = useState<ReadonlySet<string>>(new Set());
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [outlineQuery, setOutlineQuery] = useState("");
+  const [outlineFocusIdx, setOutlineFocusIdx] = useState(0);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const alive = useRef(true);
   useEffect(() => () => void (alive.current = false), []);
+  const clampedPage = state?.replies.length ? Math.min(page, state.replies.length - 1) : 0;
 
   const fetchPage = useCallback(
     async (cursor: Cursor | null) => {
@@ -269,39 +281,71 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
       });
   }, [agentId, fetchPage]);
 
+  const loadOlderBatch = useCallback(
+    async (advancePage: boolean) => {
+      if (!state || loadingOlder || !state.hasOlder || !state.olderCursor) return;
+      setLoadingOlder(true);
+      try {
+        let replies = state.replies;
+        let nextCursor: Cursor | null = state.olderCursor;
+        let hasOlder: boolean = state.hasOlder;
+        for (
+          let attempt = 0;
+          attempt < MAX_EMPTY_OLDER_PAGES && replies.length === state.replies.length && hasOlder && nextCursor;
+          attempt++
+        ) {
+          const older = await fetchPage(nextCursor);
+          if (!alive.current) return;
+          replies = mergeOlder(older.replies, replies);
+          nextCursor = older.olderCursor;
+          hasOlder = older.hasOlder;
+        }
+        const next: LoadState = { replies, olderCursor: nextCursor, hasOlder };
+        setCachedState(agentId, next);
+        setState(next);
+        if (advancePage && replies.length > state.replies.length) setPage(clampedPage + 1);
+      } catch (cause) {
+        toast.show(t("sheet.loadOlderFailed", { error: errorText(cause) }), { variant: "error" });
+      } finally {
+        if (alive.current) setLoadingOlder(false);
+      }
+    },
+    [agentId, state, clampedPage, loadingOlder, fetchPage, toast, t],
+  );
+
   const goOlder = useCallback(async () => {
     if (!state || loadingOlder) return;
-    if (page + 1 < state.replies.length) {
-      setPage(page + 1);
+    if (clampedPage + 1 < state.replies.length) {
+      setPage(clampedPage + 1);
       return;
     }
-    if (!state.hasOlder || !state.olderCursor) return;
-    setLoadingOlder(true);
-    try {
-      let replies = state.replies;
-      let nextCursor: Cursor | null = state.olderCursor;
-      let hasOlder: boolean = state.hasOlder;
-      for (
-        let attempt = 0;
-        attempt < MAX_EMPTY_OLDER_PAGES && replies.length === state.replies.length && hasOlder && nextCursor;
-        attempt++
-      ) {
-        const older = await fetchPage(nextCursor);
-        if (!alive.current) return;
-        replies = mergeOlder(older.replies, replies);
-        nextCursor = older.olderCursor;
-        hasOlder = older.hasOlder;
+    await loadOlderBatch(true);
+  }, [state, loadingOlder, clampedPage, loadOlderBatch]);
+
+  const toggleOutline = useCallback(() => {
+    setOutlineOpen((open) => {
+      if (open) {
+        setOutlineQuery("");
+      } else {
+        setOutlineFocusIdx(clampedPage);
       }
-      const next: LoadState = { replies, olderCursor: nextCursor, hasOlder };
-      setCachedState(agentId, next);
-      setState(next);
-      if (replies.length > state.replies.length) setPage(page + 1);
-    } catch (cause) {
-      toast.show(t("sheet.loadOlderFailed", { error: errorText(cause) }), { variant: "error" });
-    } finally {
-      if (alive.current) setLoadingOlder(false);
+      return !open;
+    });
+  }, [clampedPage]);
+
+  const jumpToTurn = useCallback((targetPage: number) => {
+    setPage(targetPage);
+    setOutlineOpen(false);
+    setOutlineQuery("");
+    setFocusedKey(null);
+  }, []);
+
+  useEffect(() => {
+    if (!outlineOpen || !state) return;
+    if (state.replies.length <= 1 && state.hasOlder && state.olderCursor && !loadingOlder) {
+      void loadOlderBatch(false);
     }
-  }, [agentId, state, page, loadingOlder, fetchPage, toast, t]);
+  }, [outlineOpen, state, loadingOlder, loadOlderBatch]);
 
   const unitsOf = useCallback(
     (message: ReplyMessage, level: Granularity = granularity): Unit[] => {
@@ -424,7 +468,6 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     [draft, selectedBlocks, composer, close, toast, t],
   );
 
-  const clampedPage = state?.replies.length ? Math.min(page, state.replies.length - 1) : 0;
   const reply = state?.replies.length ? state.replies[state.replies.length - 1 - clampedPage] ?? null : null;
   const stepsOpen = reply ? expanded.has(reply.key) : false;
   const visibleMessages = useMemo(() => {
@@ -457,10 +500,26 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     () => visibleUnits.filter((unit) => selected.has(unit.key)).length,
     [visibleUnits, selected],
   );
+  const normalizedOutlineQuery = outlineQuery.trim().toLowerCase();
+  const outlineRows = useMemo(() => {
+    if (!outlineOpen || !state?.replies.length) return [];
+    const total = state.replies.length;
+    const rows = [];
+    for (let pageIndex = 0; pageIndex < total; pageIndex++) {
+      const turn = state.replies[total - 1 - pageIndex];
+      const entry = buildOutlineEntry(turn);
+      if (normalizedOutlineQuery && !entry.searchText.includes(normalizedOutlineQuery)) continue;
+      const hasSelection =
+        selected.size > 0 && allMessagesOf(turn).some((message) => messageHasSelection(message.key, selected));
+      rows.push({ pageIndex, entry, hasSelection });
+    }
+    return rows;
+  }, [outlineOpen, state, normalizedOutlineQuery, selected]);
 
-  // Desktop/web keyboard navigation: ↑/↓ move focus, Space toggles block, Enter inserts, Esc closes.
+  // Desktop/web keyboard navigation: O toggles outline, ↑/↓ move focus, Space toggles block, Enter inserts/jumps, Esc closes.
   useEffect(() => {
-    if (Platform.OS !== "web" || draft !== null || !visibleEntries.length) return;
+    if (Platform.OS !== "web" || draft !== null) return;
+    if (!outlineOpen && !visibleEntries.length) return;
     const doc = (
       globalThis as unknown as {
         document?: {
@@ -484,10 +543,42 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
       if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
       const activeTag = doc.activeElement?.tagName?.toUpperCase() ?? "";
       if (activeTag === "INPUT" || activeTag === "TEXTAREA") {
-        if (event.key === "Escape" && filterOpen) {
+        if (event.key === "Escape") {
+          if (outlineOpen) {
+            event.preventDefault();
+            event.stopPropagation();
+            setOutlineOpen(false);
+            setOutlineQuery("");
+          } else if (filterOpen) {
+            event.preventDefault();
+            setFilterOpen(false);
+            setFilterQuery("");
+          }
+        }
+        return;
+      }
+      if (event.key === "o" || event.key === "O") {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleOutline();
+        return;
+      }
+      if (outlineOpen) {
+        if ((event.key === "ArrowDown" || event.key === "ArrowUp") && outlineRows.length > 0) {
           event.preventDefault();
-          setFilterOpen(false);
-          setFilterQuery("");
+          event.stopPropagation();
+          const delta = event.key === "ArrowDown" ? 1 : -1;
+          setOutlineFocusIdx((prev) => (prev + delta + outlineRows.length) % outlineRows.length);
+        } else if (event.key === "Enter" && outlineRows.length > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          const target = outlineRows[Math.min(outlineFocusIdx, outlineRows.length - 1)];
+          if (target) jumpToTurn(target.pageIndex);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          setOutlineOpen(false);
+          setOutlineQuery("");
         }
         return;
       }
@@ -547,7 +638,24 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     };
     doc.addEventListener("keydown", onKeyDown, true);
     return () => doc.removeEventListener("keydown", onKeyDown, true);
-  }, [draft, visibleEntries, focusedKey, filterOpen, codeLineMode, granularity, selected, selectedBlocks.length, toggle, insert, close]);
+  }, [
+    draft,
+    outlineOpen,
+    outlineRows,
+    outlineFocusIdx,
+    visibleEntries,
+    focusedKey,
+    filterOpen,
+    codeLineMode,
+    granularity,
+    selected,
+    selectedBlocks.length,
+    toggle,
+    toggleOutline,
+    jumpToTurn,
+    insert,
+    close,
+  ]);
 
   const scrollRef = useRef<NativeScrollView>(null);
   const scrolledKey = useRef<string | null>(null);
@@ -676,6 +784,192 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     );
   }
 
+  if (outlineOpen) {
+    const safeFocusIdx = outlineRows.length > 0 ? Math.min(outlineFocusIdx, outlineRows.length - 1) : -1;
+    return (
+      <View style={[sheetStyle, { gap: 8 }]}>
+        <View style={{ flexShrink: 0, borderBottomWidth: 1, borderBottomColor: colors.border, paddingBottom: 7, gap: 6 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 24 }}>
+            <Icon name="List" size={14} color={colors.accent} />
+            <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: 13, fontWeight: "600" }}>
+              {t("sheet.outlineTitle")} ({state.replies.length}
+              {state.hasOlder ? "+" : ""})
+            </Text>
+            <GhostButton
+              theme={theme}
+              label={t("sheet.back")}
+              onPress={() => {
+                setOutlineOpen(false);
+                setOutlineQuery("");
+              }}
+            />
+          </View>
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 6,
+              paddingHorizontal: 9,
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor: palette.accentBorder,
+              backgroundColor: colors.surface1,
+            }}
+          >
+            <Icon name="Search" size={13} color={colors.foregroundMuted} />
+            <TextInput
+              value={outlineQuery}
+              onChangeText={(value) => {
+                setOutlineQuery(value);
+                setOutlineFocusIdx(0);
+              }}
+              placeholder={t("sheet.outlinePlaceholder")}
+              placeholderTextColor={colors.foregroundMuted}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                paddingVertical: 6,
+                color: colors.foreground,
+                fontSize: 12.5,
+              }}
+            />
+            {outlineQuery ? (
+              <Pressable accessibilityRole="button" onPress={() => setOutlineQuery("")} style={{ padding: 2 }}>
+                <Icon name="X" size={13} color={colors.foregroundMuted} />
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+        <ScrollView
+          style={layout.compact ? { maxHeight: 320 } : { flexShrink: 1, minHeight: 160, maxHeight: 290 }}
+          contentContainerStyle={{ gap: 4, paddingVertical: 2 }}
+        >
+          {outlineRows.length === 0 ? (
+            <View style={{ paddingVertical: 18, alignItems: "center" }}>
+              <Text style={{ color: colors.foregroundMuted, fontSize: 12.5 }}>{t("sheet.outlineEmpty")}</Text>
+            </View>
+          ) : (
+            outlineRows.map(({ pageIndex, entry, hasSelection }, rowIdx) => {
+              const isCurrent = pageIndex === clampedPage;
+              const isFocused = Platform.OS === "web" && rowIdx === safeFocusIdx;
+              const iconName =
+                entry.source === "agent"
+                  ? "Bot"
+                  : entry.source === "system"
+                    ? "Clock"
+                    : entry.source === "assistant"
+                      ? "MessageSquare"
+                      : "User";
+              const sourceLabel =
+                entry.source === "agent"
+                  ? entry.sender
+                    ? t("sheet.agentPromptFrom", { sender: entry.sender })
+                    : t("sheet.agentPromptLabel")
+                  : entry.source === "system"
+                    ? entry.sender ?? t("sheet.systemPromptLabel")
+                    : entry.source === "assistant"
+                      ? t("sheet.outlineAssistantOnly")
+                      : t("sheet.promptLabel");
+              return (
+                <Pressable
+                  key={entry.key}
+                  accessibilityRole="button"
+                  onPress={() => jumpToTurn(pageIndex)}
+                  style={({ pressed }) => ({
+                    paddingVertical: 7,
+                    paddingHorizontal: 9,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: isCurrent || isFocused ? palette.accentBorder : colors.border,
+                    backgroundColor: pressed
+                      ? palette.pressBg
+                      : isCurrent
+                        ? palette.accentSoft
+                        : colors.surface1,
+                    gap: 3,
+                  })}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                    <Icon
+                      name={iconName}
+                      size={11}
+                      color={isCurrent ? colors.accent : colors.foregroundMuted}
+                    />
+                    <Text
+                      numberOfLines={1}
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        color: isCurrent ? colors.accent : colors.foregroundMuted,
+                        fontSize: 11,
+                        fontWeight: "600",
+                      }}
+                    >
+                      {sourceLabel}
+                      {entry.extraPrompts > 0 ? ` +${entry.extraPrompts}` : ""}
+                    </Text>
+                    {hasSelection ? (
+                      <View
+                        style={{
+                          paddingHorizontal: 5,
+                          paddingVertical: 1,
+                          borderRadius: 4,
+                          backgroundColor: palette.accentBadgeBg,
+                        }}
+                      >
+                        <Text style={{ color: colors.accent, fontSize: 10, fontWeight: "600" }}>
+                          {t("sheet.selectedBadge")}
+                        </Text>
+                      </View>
+                    ) : null}
+                    <Text style={{ color: colors.foregroundMuted, fontSize: 10.5 }}>
+                      {pageIndex === 0
+                        ? t("sheet.outlineLatestBadge")
+                        : t("sheet.outlineTurnBadge", { count: pageIndex })}{" "}
+                      · {formatTime(entry.timestamp)}
+                    </Text>
+                  </View>
+                  <Text
+                    numberOfLines={2}
+                    style={{
+                      color: colors.foreground,
+                      fontSize: 12.5,
+                      lineHeight: 17,
+                    }}
+                  >
+                    {entry.preview || t("sheet.outlineAssistantOnly")}
+                  </Text>
+                </Pressable>
+              );
+            })
+          )}
+          {state.hasOlder ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={loadingOlder}
+              onPress={() => void loadOlderBatch(false)}
+              style={({ pressed }) => ({
+                marginTop: 4,
+                paddingVertical: 8,
+                paddingHorizontal: 10,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: colors.border,
+                backgroundColor: pressed ? palette.pressBg : colors.surface1,
+                alignItems: "center",
+                opacity: loadingOlder ? 0.6 : 1,
+              })}
+            >
+              <Text style={{ color: colors.foregroundMuted, fontSize: 12, fontWeight: "500" }}>
+                {loadingOlder ? t("sheet.loading") : t("sheet.outlineLoadMore")}
+              </Text>
+            </Pressable>
+          ) : null}
+        </ScrollView>
+      </View>
+    );
+  }
+
   if (!reply) return null;
   const allPicked = visibleUnits.length > 0 && visibleUnits.every((unit) => selected.has(unit.key));
 
@@ -727,8 +1021,8 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         );
       });
 
-  const canGoOlder = page + 1 < state.replies.length || state.hasOlder;
-  const hasMultipleTurns = canGoOlder || page > 0;
+  const canGoOlder = clampedPage + 1 < state.replies.length || state.hasOlder;
+  const hasMultipleTurns = canGoOlder || clampedPage > 0;
   const header = (
     <View style={{ flexShrink: 0, borderBottomWidth: 1, borderBottomColor: colors.border, paddingBottom: 7, gap: 5 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 24 }}>
@@ -741,18 +1035,35 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             onPress={() => void goOlder()}
           />
         ) : null}
-        <View style={{ flex: 1, minWidth: 0, alignItems: hasMultipleTurns ? "center" : "flex-start" }}>
-          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12.5, fontWeight: "600" }}>
-            {page === 0 ? t("sheet.latest") : t("sheet.turnsBack", { count: page })} · {formatTime(reply.timestamp)}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("sheet.outlineToggle")}
+          onPress={toggleOutline}
+          style={({ pressed }) => ({
+            flex: 1,
+            minWidth: 0,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: hasMultipleTurns ? "center" : "flex-start",
+            gap: 4,
+            paddingVertical: 2,
+            paddingHorizontal: 4,
+            borderRadius: 6,
+            backgroundColor: pressed ? palette.pressBg : "transparent",
+          })}
+        >
+          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12.5, fontWeight: "600", flexShrink: 1 }}>
+            {clampedPage === 0 ? t("sheet.latest") : t("sheet.turnsBack", { count: clampedPage })} · {formatTime(reply.timestamp)}
           </Text>
-        </View>
+          <Icon name="ChevronDown" size={12} color={colors.foregroundMuted} />
+        </Pressable>
         {hasMultipleTurns ? (
           <NavButton
             theme={theme}
             palette={palette}
             label={t("sheet.newer")}
-            disabled={page === 0}
-            onPress={() => setPage(page - 1)}
+            disabled={clampedPage === 0}
+            onPress={() => setPage(clampedPage - 1)}
           />
         ) : null}
       </View>
@@ -766,6 +1077,21 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           ]}
           onChange={switchGranularity}
         />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("sheet.outlineToggle")}
+          onPress={toggleOutline}
+          style={({ pressed }) => ({
+            width: 26,
+            height: 26,
+            borderRadius: 7,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: pressed ? palette.pressBg : "transparent",
+          })}
+        >
+          <Icon name="List" size={13.5} color={colors.foregroundMuted} />
+        </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("sheet.filterToggle")}
