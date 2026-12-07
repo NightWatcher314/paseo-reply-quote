@@ -5,7 +5,7 @@ import {
   useTranslation,
   type PluginButtonContentProps,
 } from "@getpaseo/plugin/client";
-import { Icon, Loading, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { copyText, Icon, Loading, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Platform,
@@ -17,7 +17,16 @@ import {
   type ScrollView as NativeScrollView,
 } from "react-native";
 import { quoteSettings, usableFollowUps } from "../shared/settings";
-import { blockBody, displayText, joinBlocks, parseInline, splitCodeLines, splitSentences, type QuoteBlock } from "./blocks";
+import {
+  blockBody,
+  displayText,
+  joinBlocks,
+  parseInline,
+  splitCodeLines,
+  splitSentences,
+  toBlockquote,
+  type QuoteBlock,
+} from "./blocks";
 import { defaultFollowUps, messages } from "./i18n";
 import { insertQuote } from "./insert";
 import {
@@ -340,6 +349,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   }, [state, clampedPage]);
 
   const jumpToTurn = useCallback((targetPage: number) => {
+    scrollToBottomOnOpen.current = false;
     setPage(targetPage);
     setOutlineOpen(false);
     setOutlineQuery("");
@@ -474,6 +484,14 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     [draft, selectedBlocks, composer, close, toast, t],
   );
 
+  const copyQuote = useCallback(async () => {
+    const text = draft ?? joinBlocks(selectedBlocks);
+    if (!text.trim()) return;
+    await copyText(toBlockquote(text));
+    toast.show(t("sheet.copied"), { variant: "success" });
+    close();
+  }, [draft, selectedBlocks, toast, t, close]);
+
   const reply = state?.replies.length ? state.replies[state.replies.length - 1 - clampedPage] ?? null : null;
   const stepsOpen = reply ? expanded.has(reply.key) : false;
   const visibleMessages = useMemo(() => {
@@ -502,10 +520,24 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
       }),
     [visibleMessages, unitsOf, normalizedQuery, matchesFilter],
   );
+  const assistantVisibleUnits = useMemo(() => {
+    if (!reply) return [];
+    const assistantMessages: ReplyMessage[] = [];
+    if (stepsOpen) assistantMessages.push(...reply.steps);
+    if (reply.final) assistantMessages.push(reply.final);
+    return assistantMessages.flatMap((message) => {
+      const allowed = normalizedQuery
+        ? new Set(getEntries(message).filter(matchesFilter).map((entry) => entry.key))
+        : null;
+      return unitsOf(message).filter((unit) => !allowed || allowed.has(unit.paragraph));
+    });
+  }, [reply, stepsOpen, unitsOf, normalizedQuery, matchesFilter]);
+  const selectAllTargetUnits = assistantVisibleUnits.length > 0 ? assistantVisibleUnits : visibleUnits;
   const currentTurnSelectedCount = useMemo(
     () => visibleUnits.filter((unit) => selected.has(unit.key)).length,
     [visibleUnits, selected],
   );
+  const canGoOlder = !!state && (clampedPage + 1 < state.replies.length || state.hasOlder);
   const normalizedOutlineQuery = outlineQuery.trim().toLowerCase();
   const outlineRows = useMemo(() => {
     if (!outlineOpen || !state?.replies.length) return [];
@@ -630,6 +662,28 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         } else {
           toggle(entry.key);
         }
+      } else if (event.key === "ArrowLeft") {
+        if (canGoOlder && !loadingOlder) {
+          event.preventDefault();
+          event.stopPropagation();
+          setPhraseMenuOpen(false);
+          void goOlder();
+        }
+      } else if (event.key === "ArrowRight") {
+        if (clampedPage > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          setPhraseMenuOpen(false);
+          setPage(clampedPage - 1);
+        }
+      } else if (event.key && /^[1-9]$/.test(event.key) && selectedBlocks.length > 0) {
+        const phrase = followUps[Number(event.key) - 1];
+        if (phrase) {
+          event.preventDefault();
+          event.stopPropagation();
+          setPhraseMenuOpen(false);
+          void insert(phrase.text);
+        }
       } else if (event.key === "Enter" && selectedBlocks.length > 0) {
         event.preventDefault();
         event.stopPropagation();
@@ -662,6 +716,11 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     granularity,
     selected,
     selectedBlocks.length,
+    canGoOlder,
+    loadingOlder,
+    clampedPage,
+    followUps,
+    goOlder,
     toggle,
     toggleOutline,
     jumpToTurn,
@@ -669,8 +728,28 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     close,
   ]);
 
+  // Keep keyboard-focused block or outline row scrolled into view on web/desktop.
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    const targetId = outlineOpen
+      ? `paseo-quote-outline-${outlineFocusIdx}`
+      : focusedKey
+        ? `paseo-quote-block-${focusedKey}`
+        : null;
+    if (!targetId) return;
+    const doc = (
+      globalThis as unknown as {
+        document?: {
+          getElementById(id: string): { scrollIntoView?(opts?: { block?: string }): void } | null;
+        };
+      }
+    ).document;
+    doc?.getElementById(targetId)?.scrollIntoView?.({ block: "nearest" });
+  }, [outlineOpen, outlineFocusIdx, focusedKey]);
+
   const scrollRef = useRef<NativeScrollView>(null);
   const scrolledKey = useRef<string | null>(null);
+  const scrollToBottomOnOpen = useRef(true);
   const outlineScrollRef = useRef<NativeScrollView>(null);
   const outlineScrolled = useRef(false);
   const { height: windowHeight } = useWindowDimensions();
@@ -686,7 +765,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     ? { position: "relative" as const, width: "100%" as const, maxWidth: "100%" as const, height: compactSheetHeight }
     : { position: "relative" as const, width: 388, maxWidth: "100%" as const, height: DESKTOP_SHEET_MAX_HEIGHT };
 
-  const showPhraseMenu = phraseMenuOpen && canInsert && followUps.length > 0;
+  const showPhraseMenu = phraseMenuOpen && canInsert;
   const insertLabel = draft === null && count > 0 ? t("sheet.quickInsert", { count }) : t("sheet.insert");
   const statusText =
     draft !== null
@@ -704,32 +783,67 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     <View style={{ flexShrink: 0, borderTopWidth: 1, borderTopColor: colors.border, marginTop: 2, paddingTop: 8 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
         {statusText ? (
-          <Text
-            numberOfLines={1}
-            style={{
-              flex: 1,
-              minWidth: 0,
-              color: colors.foreground,
-              fontSize: 12,
-              fontWeight: "500",
-            }}
-          >
-            {statusText}
-          </Text>
+          draft === null && otherTurnsCount > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("sheet.outlineToggle")}
+              onPress={() => {
+                setPhraseMenuOpen(false);
+                toggleOutline();
+              }}
+              style={({ pressed }) => ({
+                flex: 1,
+                minWidth: 0,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 2,
+                paddingVertical: 2,
+                borderRadius: 5,
+                opacity: pressed ? 0.7 : 1,
+              })}
+            >
+              <Text
+                numberOfLines={1}
+                style={{
+                  flexShrink: 1,
+                  color: colors.accent,
+                  fontSize: 12,
+                  fontWeight: "500",
+                }}
+              >
+                {statusText}
+              </Text>
+              <Icon name="ChevronRight" size={12} color={colors.accent} />
+            </Pressable>
+          ) : (
+            <Text
+              numberOfLines={1}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                color: colors.foreground,
+                fontSize: 12,
+                fontWeight: "500",
+              }}
+            >
+              {statusText}
+            </Text>
+          )
         ) : (
           <View style={{ flex: 1 }} />
         )}
         {draft === null ? (
-          <SmallButton
-            theme={theme}
-            label={t("sheet.edit")}
-            icon="Pencil"
-            disabled={!count}
-            onPress={() => {
-              setPhraseMenuOpen(false);
-              setDraft(joinBlocks(selectedBlocks));
-            }}
-          />
+          count > 0 ? (
+            <SmallButton
+              theme={theme}
+              label={t("sheet.edit")}
+              icon="Pencil"
+              onPress={() => {
+                setPhraseMenuOpen(false);
+                setDraft(joinBlocks(selectedBlocks));
+              }}
+            />
+          ) : null
         ) : (
           <SmallButton
             theme={theme}
@@ -741,22 +855,18 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             }}
           />
         )}
-        {followUps.length > 0 ? (
-          <SplitInsertButton
-            theme={theme}
-            label={insertLabel}
-            menuLabel={t("sheet.followUpMenuTitle")}
-            menuOpen={showPhraseMenu}
-            disabled={!canInsert}
-            onInsert={() => {
-              setPhraseMenuOpen(false);
-              void insert();
-            }}
-            onToggleMenu={() => setPhraseMenuOpen((open) => !open)}
-          />
-        ) : (
-          <SmallButton theme={theme} label={insertLabel} primary disabled={!canInsert} onPress={() => void insert()} />
-        )}
+        <SplitInsertButton
+          theme={theme}
+          label={insertLabel}
+          menuLabel={followUps.length > 0 ? t("sheet.followUpMenuTitle") : t("sheet.copyQuote")}
+          menuOpen={showPhraseMenu}
+          disabled={!canInsert}
+          onInsert={() => {
+            setPhraseMenuOpen(false);
+            void insert();
+          }}
+          onToggleMenu={() => setPhraseMenuOpen((open) => !open)}
+        />
       </View>
     </View>
   );
@@ -789,46 +899,83 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           elevation: 8,
         }}
       >
-        <Text
-          numberOfLines={1}
-          style={{
-            color: colors.foregroundMuted,
-            fontSize: 11,
-            fontWeight: "500",
-            paddingHorizontal: 8,
-            paddingTop: 3,
-            paddingBottom: 5,
-          }}
-        >
-          {t("sheet.followUpMenuTitle")}
-        </Text>
-        <RNScrollView nestedScrollEnabled style={{ maxHeight: 204 }} contentContainerStyle={{ gap: 2 }}>
-          {followUps.map((followUp) => (
-            <Pressable
-              key={followUp.label}
-              accessibilityRole="button"
-              accessibilityLabel={followUp.label}
-              onPress={() => {
-                setPhraseMenuOpen(false);
-                void insert(followUp.text);
-              }}
-              style={({ pressed }) => ({
-                paddingVertical: 6.5,
+        {followUps.length > 0 ? (
+          <>
+            <Text
+              numberOfLines={1}
+              style={{
+                color: colors.foregroundMuted,
+                fontSize: 11,
+                fontWeight: "500",
                 paddingHorizontal: 8,
-                borderRadius: 7,
-                backgroundColor: pressed ? palette.pressBg : "transparent",
-                gap: 1,
-              })}
+                paddingTop: 3,
+                paddingBottom: 5,
+              }}
             >
-              <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12.5, fontWeight: "500" }}>
-                {followUp.label}
-              </Text>
-              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11 }}>
-                {followUp.text}
-              </Text>
-            </Pressable>
-          ))}
-        </RNScrollView>
+              {t("sheet.followUpMenuTitle")}
+            </Text>
+            <RNScrollView nestedScrollEnabled style={{ maxHeight: 204 }} contentContainerStyle={{ gap: 2 }}>
+              {followUps.map((followUp, index) => (
+                <Pressable
+                  key={followUp.label}
+                  accessibilityRole="button"
+                  accessibilityLabel={followUp.label}
+                  onPress={() => {
+                    setPhraseMenuOpen(false);
+                    void insert(followUp.text);
+                  }}
+                  style={({ pressed }) => ({
+                    paddingVertical: 6.5,
+                    paddingHorizontal: 8,
+                    borderRadius: 7,
+                    backgroundColor: pressed ? palette.pressBg : "transparent",
+                    gap: 1,
+                  })}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <Text
+                      numberOfLines={1}
+                      style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: 12.5, fontWeight: "500" }}
+                    >
+                      {followUp.label}
+                    </Text>
+                    {Platform.OS === "web" && index < 9 ? (
+                      <Text style={{ color: colors.foregroundMuted, fontSize: 10.5, fontFamily: "monospace" }}>
+                        {index + 1}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+                    {followUp.text}
+                  </Text>
+                </Pressable>
+              ))}
+            </RNScrollView>
+            <View style={{ height: 1, backgroundColor: palette.guideColor, marginVertical: 4, marginHorizontal: 4 }} />
+          </>
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("sheet.copyQuote")}
+          onPress={() => {
+            setPhraseMenuOpen(false);
+            void copyQuote();
+          }}
+          style={({ pressed }) => ({
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 7,
+            paddingVertical: 7,
+            paddingHorizontal: 8,
+            borderRadius: 7,
+            backgroundColor: pressed ? palette.pressBg : "transparent",
+          })}
+        >
+          <Icon name="Copy" size={13} color={colors.foregroundMuted} />
+          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12.5, fontWeight: "500" }}>
+            {t("sheet.copyQuote")}
+          </Text>
+        </Pressable>
       </View>
     </>
   ) : null;
@@ -1002,6 +1149,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
               return (
                 <Pressable
                   key={entry.key}
+                  nativeID={Platform.OS === "web" ? `paseo-quote-outline-${rowIdx}` : undefined}
                   accessibilityRole="button"
                   onPress={() => jumpToTurn(pageIndex)}
                   style={({ pressed }) => ({
@@ -1078,12 +1226,12 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   }
 
   if (!reply) return null;
-  const allPicked = visibleUnits.length > 0 && visibleUnits.every((unit) => selected.has(unit.key));
+  const allPicked = selectAllTargetUnits.length > 0 && selectAllTargetUnits.every((unit) => selected.has(unit.key));
 
   const toggleAllVisible = () => {
     setSelected((current) => {
       const next = new Set(current);
-      for (const unit of visibleUnits) {
+      for (const unit of selectAllTargetUnits) {
         if (allPicked) next.delete(unit.key);
         else next.add(unit.key);
       }
@@ -1119,8 +1267,16 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             onToggleCodeLines={toggleCodeLineMode}
           />
         );
-        return isFocused && entry.block.kind !== "code" ? (
-          <View key={entry.key} style={{ borderRadius: 9, borderWidth: 1, borderColor: palette.accentBorder }}>
+        return Platform.OS === "web" || (isFocused && entry.block.kind !== "code") ? (
+          <View
+            key={entry.key}
+            nativeID={Platform.OS === "web" ? `paseo-quote-block-${entry.key}` : undefined}
+            style={
+              isFocused && entry.block.kind !== "code"
+                ? { borderRadius: 9, borderWidth: 1, borderColor: palette.accentBorder }
+                : undefined
+            }
+          >
             {node}
           </View>
         ) : (
@@ -1128,7 +1284,6 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         );
       });
 
-  const canGoOlder = clampedPage + 1 < state.replies.length || state.hasOlder;
   const hasMultipleTurns = canGoOlder || clampedPage > 0;
   const header = (
     <View style={{ flexShrink: 0, borderBottomWidth: 1, borderBottomColor: colors.border, paddingBottom: 7, gap: 5 }}>
@@ -1186,21 +1341,6 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           ]}
           onChange={switchGranularity}
         />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("sheet.outlineToggle")}
-          onPress={toggleOutline}
-          style={({ pressed }) => ({
-            width: 26,
-            height: 26,
-            borderRadius: 7,
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: pressed ? palette.pressBg : "transparent",
-          })}
-        >
-          <Icon name="List" size={13.5} color={colors.foregroundMuted} />
-        </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("sheet.filterToggle")}
@@ -1362,7 +1502,9 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         onContentSizeChange={(_, contentHeight) => {
           if (contentHeight <= 0 || scrolledKey.current === reply.key) return;
           scrolledKey.current = reply.key;
-          scrollRef.current?.scrollToEnd({ animated: false });
+          if (clampedPage === 0 && scrollToBottomOnOpen.current) {
+            scrollRef.current?.scrollToEnd({ animated: false });
+          }
         }}
       >
         {bodyContent}
