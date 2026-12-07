@@ -15,11 +15,12 @@ describe("collectReplies & mergeOlder", () => {
 
     const replies = collectReplies(entries);
     assert.equal(replies.length, 2);
-    assert.equal(replies[0].question, "First question");
-    assert.equal(replies[0].prompt?.blocks[0].text, "First question");
+    assert.equal(replies[0].prompts.length, 1);
+    assert.equal(replies[0].prompts[0].source, "user");
+    assert.equal(replies[0].prompts[0].blocks[0].text, "First question");
     assert.equal(replies[0].steps.length, 1);
     assert.equal(replies[0].final?.blocks[0].text, "Final answer 1.");
-    assert.equal(replies[1].question, "Second question");
+    assert.equal(replies[1].prompts[0].blocks[0].text, "Second question");
     assert.equal(replies[1].steps.length, 0);
   });
 
@@ -28,8 +29,123 @@ describe("collectReplies & mergeOlder", () => {
       { timestamp: "2026-12-07T01:02:00Z", seqStart: 10, item: { type: "user_message", messageId: "u3", text: "Pending prompt" } },
     ]);
     assert.equal(replies.length, 1);
-    assert.equal(replies[0].prompt?.blocks[0].text, "Pending prompt");
+    assert.equal(replies[0].prompts[0].blocks[0].text, "Pending prompt");
     assert.equal(replies[0].final, undefined);
+  });
+
+  it("splits turns on cross-session agent_message, agent_finished, and heartbeat tool calls", () => {
+    const entries: TimelineEntryLike[] = [
+      { timestamp: "2026-12-07T01:00:00Z", seqStart: 1, item: { type: "user_message", messageId: "u1", text: "Start task" } },
+      { timestamp: "2026-12-07T01:00:05Z", seqStart: 2, item: { type: "assistant_message", messageId: "a1", text: "Delegated to worker." } },
+      {
+        timestamp: "2026-12-07T01:01:00Z",
+        seqStart: 3,
+        item: {
+          type: "tool_call",
+          callId: "c1",
+          name: "agent_message",
+          agentMessage: {
+            event: "message",
+            sender: { id: "ag-2", title: "Worker A" },
+            text: "Build finished with 0 errors.",
+          },
+          detail: { type: "plain_text", label: "Worker A", text: "Build finished with 0 errors." },
+        },
+      },
+      { timestamp: "2026-12-07T01:01:10Z", seqStart: 4, item: { type: "assistant_message", messageId: "a2", text: "Great, proceeding to deploy." } },
+      {
+        timestamp: "2026-12-07T01:02:00Z",
+        seqStart: 5,
+        item: {
+          type: "tool_call",
+          callId: "c2",
+          name: "agent_finished",
+          detail: { type: "plain_text", label: "Deployer", text: "Deployed v1.3.3." },
+        },
+      },
+      { timestamp: "2026-12-07T01:02:10Z", seqStart: 6, item: { type: "assistant_message", messageId: "a3", text: "All done!" } },
+      {
+        timestamp: "2026-12-07T01:05:00Z",
+        seqStart: 7,
+        item: {
+          type: "tool_call",
+          callId: "c3",
+          name: "heartbeat",
+          detail: { type: "plain_text", label: "Watchdog", text: "Check service health" },
+        },
+      },
+      { timestamp: "2026-12-07T01:05:05Z", seqStart: 8, item: { type: "assistant_message", messageId: "a4", text: "Service is healthy." } },
+    ];
+
+    const replies = collectReplies(entries);
+    assert.equal(replies.length, 4);
+
+    assert.equal(replies[0].prompts[0].source, "user");
+    assert.equal(replies[0].final?.blocks[0].text, "Delegated to worker.");
+    assert.equal(replies[0].steps.length, 0);
+
+    assert.equal(replies[1].prompts[0].source, "agent");
+    assert.equal(replies[1].prompts[0].sender, "Worker A");
+    assert.equal(replies[1].prompts[0].blocks[0].text, "Build finished with 0 errors.");
+    assert.equal(replies[1].final?.blocks[0].text, "Great, proceeding to deploy.");
+
+    assert.equal(replies[2].prompts[0].source, "agent");
+    assert.equal(replies[2].prompts[0].sender, "Deployer");
+    assert.equal(replies[2].prompts[0].blocks[0].text, "Deployed v1.3.3.");
+    assert.equal(replies[2].final?.blocks[0].text, "All done!");
+
+    assert.equal(replies[3].prompts[0].source, "system");
+    assert.equal(replies[3].prompts[0].sender, "Watchdog");
+    assert.equal(replies[3].prompts[0].blocks[0].text, "Check service health");
+    assert.equal(replies[3].final?.blocks[0].text, "Service is healthy.");
+  });
+
+  it("respects turnId boundaries and keeps steered triggers in the same turn", () => {
+    const entries: TimelineEntryLike[] = [
+      {
+        turnId: "turn-1",
+        timestamp: "2026-12-07T01:00:00Z",
+        seqStart: 1,
+        item: {
+          type: "tool_call",
+          callId: "c1",
+          name: "agent_message",
+          agentMessage: { event: "message", sender: { id: "a", title: "Peer 1" }, text: "First ping" },
+        },
+      },
+      {
+        turnId: "turn-1",
+        timestamp: "2026-12-07T01:00:01Z",
+        seqStart: 2,
+        item: {
+          type: "tool_call",
+          callId: "c2",
+          name: "agent_message",
+          agentMessage: { event: "message", sender: { id: "b", title: "Peer 2" }, text: "Second ping" },
+        },
+      },
+      {
+        turnId: "turn-1",
+        timestamp: "2026-12-07T01:00:05Z",
+        seqStart: 3,
+        item: { type: "assistant_message", messageId: "m1", text: "Handled both pings." },
+      },
+      {
+        turnId: "turn-2",
+        timestamp: "2026-12-07T01:01:00Z",
+        seqStart: 4,
+        item: { type: "assistant_message", messageId: "m2", text: "Separate turn reply." },
+      },
+    ];
+
+    const replies = collectReplies(entries);
+    assert.equal(replies.length, 2);
+    assert.equal(replies[0].prompts.length, 2);
+    assert.equal(replies[0].prompts[0].sender, "Peer 1");
+    assert.equal(replies[0].prompts[1].sender, "Peer 2");
+    assert.equal(replies[0].final?.blocks[0].text, "Handled both pings.");
+    assert.equal(replies[1].prompts.length, 0);
+    assert.equal(replies[1].final?.blocks[0].text, "Separate turn reply.");
   });
 
   it("merges older pages in front without duplicating existing turns", () => {

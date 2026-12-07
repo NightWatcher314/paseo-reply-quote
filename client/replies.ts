@@ -1,23 +1,30 @@
 import { splitBlocks, type QuoteBlock } from "./blocks";
 
-/** One assistant message, split into quotable blocks. */
+/** One message (prompt or assistant reply), split into quotable blocks. */
 export interface ReplyMessage {
   readonly key: string;
   readonly blocks: readonly QuoteBlock[];
 }
 
+export type PromptSource = "user" | "agent" | "system";
+
+/** One incoming prompt (user message, cross-session agent message, or heartbeat) split into quotable blocks. */
+export interface PromptMessage extends ReplyMessage {
+  readonly source: PromptSource;
+  /** Sender title or label when available (e.g. another session's title). */
+  readonly sender?: string;
+}
+
 /**
- * One agent turn: the incoming user/session message (`prompt`) and what the agent wrote in answer.
+ * One agent turn: incoming trigger message(s) (`prompts`) and what the agent wrote in answer.
  * `final` is its last assistant message, usually the answer; `steps` are the messages it wrote
  * earlier in the turn, between tool calls.
  */
 export interface Reply {
   readonly key: string;
   readonly timestamp: string;
-  /** The user message the turn answers, when it is on the page. */
-  readonly question?: string;
-  /** The user/incoming message split into quotable blocks, when present on the page. */
-  readonly prompt?: ReplyMessage;
+  /** Incoming prompt messages that triggered (or were steered into) this turn. */
+  readonly prompts: readonly PromptMessage[];
   readonly final?: ReplyMessage;
   readonly steps: readonly ReplyMessage[];
 }
@@ -27,41 +34,124 @@ export interface TimelineEntryLike {
   readonly turnId?: string;
   readonly timestamp: string;
   readonly seqStart: number;
-  readonly item: { readonly type: string; readonly text?: string; readonly messageId?: string };
+  readonly item: {
+    readonly type: string;
+    readonly text?: string;
+    readonly messageId?: string;
+    readonly callId?: string;
+    readonly name?: string;
+    readonly detail?: { readonly type: string; readonly label?: string; readonly text?: string };
+    readonly agentMessage?: {
+      readonly event: string;
+      readonly sender: { readonly id: string; readonly title?: string };
+      readonly text: string;
+    };
+  };
+}
+
+/** Tool calls the Paseo daemon projects from prompts it delivered: schedules, messages, notifications. */
+const DELIVERED_PROMPT_TOOL_NAMES = new Set([
+  "heartbeat",
+  "agent_message",
+  "agent_finished",
+  "agent_errored",
+  "agent_needs_permission",
+  "agent_closed",
+]);
+
+interface RawPrompt {
+  readonly key: string;
+  readonly source: PromptSource;
+  readonly sender?: string;
+  readonly text?: string;
 }
 
 interface Turn {
   key: string;
+  turnId?: string;
   timestamp: string;
-  question?: string;
+  prompts: RawPrompt[];
   messages: { key: string; text: string }[];
 }
 
+function extractTrigger(entry: TimelineEntryLike): RawPrompt | null {
+  const { item } = entry;
+  if (item.type === "user_message") {
+    return {
+      key: `u-${item.messageId ?? entry.seqStart}`,
+      source: "user",
+      text: item.text?.trim() || undefined,
+    };
+  }
+  if (item.type === "tool_call" && (item.agentMessage || (item.name && DELIVERED_PROMPT_TOOL_NAMES.has(item.name)))) {
+    const plainDetail = item.detail?.type === "plain_text" ? item.detail : undefined;
+    const text = (item.agentMessage?.text ?? plainDetail?.text)?.trim() || undefined;
+    const sender = (item.agentMessage?.sender.title ?? item.agentMessage?.sender.id ?? plainDetail?.label)?.trim() || undefined;
+    const source: PromptSource = item.name === "heartbeat" ? "system" : "agent";
+    return {
+      key: `t-${item.callId ?? entry.seqStart}`,
+      source,
+      sender,
+      text,
+    };
+  }
+  return null;
+}
+
+/** Mirrors Paseo's `continuesTimelineTurn`: matching turnIds stay together; distinct turnIds or triggers split. */
+function continuesTurn(turn: Turn | null, nextTurnId: string | undefined, nextIsTrigger: boolean): boolean {
+  if (!turn) return false;
+  if (turn.turnId !== undefined && nextTurnId !== undefined) {
+    return turn.turnId === nextTurnId;
+  }
+  return !nextIsTrigger;
+}
+
 /**
- * Groups the assistant messages of a timeline page by turn, oldest first. A turn starts at each
- * user message (entries carry no turn id in practice); messages before the first user message on
- * the page form a turn of their own.
+ * Groups the messages of a timeline page by turn, oldest first. Mirrors Paseo's timeline turn
+ * boundaries: turns start at `user_message` or daemon-delivered prompt `tool_call` triggers
+ * (`agent_message`, `agent_finished`, `heartbeat`, etc.), and respect `turnId` when present.
  */
 export function collectReplies(entries: readonly TimelineEntryLike[]): Reply[] {
   const turns: Turn[] = [];
   let turn: Turn | null = null;
   for (const entry of entries) {
+    const trigger = extractTrigger(entry);
+    if (trigger) {
+      if (!continuesTurn(turn, entry.turnId, true)) {
+        turn = {
+          key: trigger.key,
+          turnId: entry.turnId,
+          timestamp: entry.timestamp,
+          prompts: [],
+          messages: [],
+        };
+        turns.push(turn);
+      } else if (turn && turn.turnId === undefined && entry.turnId !== undefined) {
+        turn.turnId = entry.turnId;
+      }
+      if (trigger.text && turn && !turn.prompts.some((existing) => existing.key === trigger.key)) {
+        turn.prompts.push(trigger);
+      }
+      if (turn && turn.messages.length === 0) turn.timestamp = entry.timestamp;
+      continue;
+    }
+
     const text = entry.item.text;
-    if (entry.item.type === "user_message") {
+    if (entry.item.type !== "assistant_message" || !text?.trim()) continue;
+    if (!continuesTurn(turn, entry.turnId, false)) {
       turn = {
-        key: `u-${entry.item.messageId ?? entry.seqStart}`,
+        key: `a-${entry.item.messageId ?? entry.seqStart}`,
+        turnId: entry.turnId,
         timestamp: entry.timestamp,
-        question: text?.trim() || undefined,
+        prompts: [],
         messages: [],
       };
       turns.push(turn);
-      continue;
+    } else if (turn && turn.turnId === undefined && entry.turnId !== undefined) {
+      turn.turnId = entry.turnId;
     }
-    if (entry.item.type !== "assistant_message" || !text?.trim()) continue;
-    if (!turn) {
-      turn = { key: `a-${entry.item.messageId ?? entry.seqStart}`, timestamp: entry.timestamp, messages: [] };
-      turns.push(turn);
-    }
+    if (!turn) continue;
     const messageKey = entry.item.messageId ?? `seq-${entry.seqStart}`;
     const last = turn.messages[turn.messages.length - 1];
     // A message can reach the page twice; keep one copy.
@@ -69,16 +159,29 @@ export function collectReplies(entries: readonly TimelineEntryLike[]): Reply[] {
     turn.messages.push({ key: messageKey, text });
     turn.timestamp = entry.timestamp;
   }
+
   const replies: Reply[] = [];
-  for (const { key, timestamp, question, messages } of turns) {
-    const promptBlocks = question ? splitBlocks(question) : [];
-    const prompt: ReplyMessage | undefined =
-      promptBlocks.length > 0 ? { key: `${key}/prompt`, blocks: promptBlocks } : undefined;
+  for (const { key, timestamp, prompts, messages } of turns) {
+    const parsedPrompts: PromptMessage[] = [];
+    for (const prompt of prompts) {
+      if (!prompt.text) continue;
+      const blocks = splitBlocks(prompt.text);
+      if (blocks.length > 0) {
+        parsedPrompts.push({
+          key: `${key}/prompt/${prompt.key}`,
+          source: prompt.source,
+          sender: prompt.sender,
+          blocks,
+        });
+      }
+    }
     const split = messages
       .map((message) => ({ key: `${key}/${message.key}`, blocks: splitBlocks(message.text) }))
       .filter((message) => message.blocks.length > 0);
     const final = split.pop();
-    if (final || prompt) replies.push({ key, timestamp, question, prompt, final, steps: split });
+    if (final || parsedPrompts.length > 0) {
+      replies.push({ key, timestamp, prompts: parsedPrompts, final, steps: split });
+    }
   }
   return replies;
 }

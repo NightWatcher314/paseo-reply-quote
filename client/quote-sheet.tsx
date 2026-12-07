@@ -139,9 +139,7 @@ function getCodeLines(entry: BlockEntry): readonly Unit[] {
 }
 
 function allMessagesOf(reply: Reply): ReplyMessage[] {
-  const list: ReplyMessage[] = [];
-  if (reply.prompt) list.push(reply.prompt);
-  list.push(...reply.steps);
+  const list: ReplyMessage[] = [...reply.prompts, ...reply.steps];
   if (reply.final) list.push(reply.final);
   return list;
 }
@@ -417,8 +415,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   const stepsOpen = reply ? expanded.has(reply.key) : false;
   const visibleMessages = useMemo(() => {
     if (!reply) return [];
-    const list: ReplyMessage[] = [];
-    if (reply.prompt) list.push(reply.prompt);
+    const list: ReplyMessage[] = [...reply.prompts];
     if (stepsOpen) list.push(...reply.steps);
     if (reply.final) list.push(reply.final);
     return list;
@@ -825,11 +822,22 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     </View>
   );
 
-  const promptNodes = reply.prompt ? renderMessage(reply.prompt) : [];
-  const bodyContent = (
-    <>
-      {promptNodes.length > 0 ? (
+  const promptCards = reply.prompts
+    .map((prompt) => {
+      const nodes = renderMessage(prompt);
+      if (nodes.length === 0) return null;
+      const iconName = prompt.source === "agent" ? "Bot" : prompt.source === "system" ? "Clock" : "User";
+      const label =
+        prompt.source === "agent"
+          ? prompt.sender
+            ? t("sheet.agentPromptFrom", { sender: prompt.sender })
+            : t("sheet.agentPromptLabel")
+          : prompt.source === "system"
+            ? prompt.sender ?? t("sheet.systemPromptLabel")
+            : t("sheet.promptLabel");
+      return (
         <View
+          key={prompt.key}
           style={{
             marginBottom: 6,
             paddingVertical: 5,
@@ -842,14 +850,19 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           }}
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 6, paddingBottom: 2 }}>
-            <Icon name="User" size={11} color={colors.foregroundMuted} />
-            <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
-              {t("sheet.promptLabel")}
+            <Icon name={iconName} size={11} color={colors.foregroundMuted} />
+            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600", flex: 1 }}>
+              {label}
             </Text>
           </View>
-          {promptNodes}
+          {nodes}
         </View>
-      ) : null}
+      );
+    })
+    .filter(Boolean);
+  const bodyContent = (
+    <>
+      {promptCards}
       {reply.steps.length ? (
         <Pressable
           accessibilityRole="button"
