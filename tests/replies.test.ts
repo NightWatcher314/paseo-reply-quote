@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { collectReplies, mergeNewer, mergeOlder, type TimelineEntryLike } from "../client/replies.ts";
+import { collectReplies, mergeNewer, mergeOlder, repliesOverlap, type TimelineEntryLike } from "../client/replies.ts";
 
 describe("collectReplies & mergeOlder", () => {
   it("groups assistant messages by user turn, separates intermediate steps, and deduplicates", () => {
@@ -184,5 +184,20 @@ describe("collectReplies & mergeOlder", () => {
     assert.equal(merged.length, 2);
     assert.equal(merged[0].final?.blocks[0].text, "Final Q1");
     assert.equal(merged[1].final?.blocks[0].text, "Answer Q2");
+    assert.equal(repliesOverlap(cached, fresh), true);
+  });
+
+  it("detects when cached and fresh tail slices are disjoint so intermediate turns are not skipped", () => {
+    const cached = collectReplies([
+      { timestamp: "2026-12-07T01:00:00Z", seqStart: 1, item: { type: "user_message", messageId: "u1", text: "Turn 1" } },
+      { timestamp: "2026-12-07T01:00:05Z", seqStart: 2, item: { type: "assistant_message", messageId: "a1", text: "Answer 1" } },
+    ]);
+    const fresh = collectReplies([
+      { timestamp: "2026-12-07T01:05:00Z", seqStart: 10, item: { type: "user_message", messageId: "u3", text: "Turn 3" } },
+      { timestamp: "2026-12-07T01:05:05Z", seqStart: 11, item: { type: "assistant_message", messageId: "a3", text: "Answer 3" } },
+    ]);
+
+    assert.equal(repliesOverlap(cached, fresh), false);
+    assert.equal(repliesOverlap([], fresh), false);
   });
 });

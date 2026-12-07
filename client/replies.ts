@@ -192,6 +192,13 @@ export function mergeOlder(older: readonly Reply[], loaded: readonly Reply[]): R
   return [...older.filter((reply) => !seen.has(reply.key)), ...loaded];
 }
 
+/** Whether two reply slices share at least one turn key (safe to merge without skipping turns). */
+export function repliesOverlap(loaded: readonly Reply[], fresh: readonly Reply[]): boolean {
+  if (!loaded.length || !fresh.length) return false;
+  const loadedKeys = new Set(loaded.map((reply) => reply.key));
+  return fresh.some((reply) => loadedKeys.has(reply.key));
+}
+
 /**
  * Merges a freshly fetched tail page into already-loaded replies: updates existing turns in place
  * (e.g. if the latest reply finished streaming) and appends any new turns at the end.

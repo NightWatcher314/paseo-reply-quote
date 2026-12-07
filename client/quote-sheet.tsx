@@ -19,13 +19,14 @@ import { quoteSettings, usableFollowUps } from "../shared/settings";
 import { blockBody, displayText, joinBlocks, parseInline, splitCodeLines, splitSentences, type QuoteBlock } from "./blocks";
 import { defaultFollowUps, messages } from "./i18n";
 import { insertQuote } from "./insert";
-import { collectReplies, mergeNewer, mergeOlder, type Reply, type ReplyMessage } from "./replies";
+import { collectReplies, mergeNewer, mergeOlder, repliesOverlap, type Reply, type ReplyMessage } from "./replies";
 import { activeAgentIdFromDom } from "./web";
 
 // Initial open only fetches the latest full turn (wholeTurns: true extends limit: 1 to the full
 // turn), keeping mobile payload tiny. Navigating to older turns fetches larger pages on demand.
 const INITIAL_PAGE_LIMIT = 1;
 const OLDER_PAGE_LIMIT = 60;
+const MAX_EMPTY_OLDER_PAGES = 4;
 const MAX_CACHED_AGENTS = 16;
 const PREVIEW_LINES = 8;
 const INDENT_STEP = 18;
@@ -171,7 +172,7 @@ export function QuoteSheet(props: PluginButtonContentProps) {
       </View>
     );
   }
-  return <QuoteSheetBody {...props} agentId={agentId} />;
+  return <QuoteSheetBody key={agentId} {...props} agentId={agentId} />;
 }
 
 function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentProps & { agentId: string }) {
@@ -245,14 +246,15 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
       .then((fresh) => {
         if (!alive.current) return;
         setState((current) => {
-          const merged: LoadState =
-            current && current.replies.length > 0
-              ? {
-                  replies: mergeNewer(current.replies, fresh.replies),
-                  olderCursor: current.olderCursor ?? fresh.olderCursor,
-                  hasOlder: current.replies.length > fresh.replies.length ? current.hasOlder : fresh.hasOlder,
-                }
-              : fresh;
+          const overlaps =
+            current !== null && current.replies.length > 0 && repliesOverlap(current.replies, fresh.replies);
+          const merged: LoadState = overlaps
+            ? {
+                replies: mergeNewer(current.replies, fresh.replies),
+                olderCursor: current.olderCursor ?? fresh.olderCursor,
+                hasOlder: current.replies.length > fresh.replies.length ? current.hasOlder : fresh.hasOlder,
+              }
+            : fresh;
           setCachedState(agentId, merged);
           return merged;
         });
@@ -276,10 +278,21 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     if (!state.hasOlder || !state.olderCursor) return;
     setLoadingOlder(true);
     try {
-      const older = await fetchPage(state.olderCursor);
-      if (!alive.current) return;
-      const replies = mergeOlder(older.replies, state.replies);
-      const next: LoadState = { replies, olderCursor: older.olderCursor, hasOlder: older.hasOlder };
+      let replies = state.replies;
+      let nextCursor: Cursor | null = state.olderCursor;
+      let hasOlder: boolean = state.hasOlder;
+      for (
+        let attempt = 0;
+        attempt < MAX_EMPTY_OLDER_PAGES && replies.length === state.replies.length && hasOlder && nextCursor;
+        attempt++
+      ) {
+        const older = await fetchPage(nextCursor);
+        if (!alive.current) return;
+        replies = mergeOlder(older.replies, replies);
+        nextCursor = older.olderCursor;
+        hasOlder = older.hasOlder;
+      }
+      const next: LoadState = { replies, olderCursor: nextCursor, hasOlder };
       setCachedState(agentId, next);
       setState(next);
       if (replies.length > state.replies.length) setPage(page + 1);
@@ -411,7 +424,8 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     [draft, selectedBlocks, composer, close, toast, t],
   );
 
-  const reply = state?.replies.length ? state.replies[state.replies.length - 1 - page] ?? null : null;
+  const clampedPage = state?.replies.length ? Math.min(page, state.replies.length - 1) : 0;
+  const reply = state?.replies.length ? state.replies[state.replies.length - 1 - clampedPage] ?? null : null;
   const stepsOpen = reply ? expanded.has(reply.key) : false;
   const visibleMessages = useMemo(() => {
     if (!reply) return [];
