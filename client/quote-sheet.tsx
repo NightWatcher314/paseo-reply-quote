@@ -209,6 +209,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   const [outlineFocusIdx, setOutlineFocusIdx] = useState(0);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
+  const [phraseMenuOpen, setPhraseMenuOpen] = useState(false);
   const alive = useRef(true);
   useEffect(() => () => void (alive.current = false), []);
   const clampedPage = state?.replies.length ? Math.min(page, state.replies.length - 1) : 0;
@@ -633,7 +634,10 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         void insert();
       } else if (event.key === "Escape") {
         event.preventDefault();
-        if (filterOpen) {
+        if (phraseMenuOpen) {
+          event.stopPropagation();
+          setPhraseMenuOpen(false);
+        } else if (filterOpen) {
           setFilterOpen(false);
           setFilterQuery("");
         } else {
@@ -645,6 +649,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     return () => doc.removeEventListener("keydown", onKeyDown, true);
   }, [
     draft,
+    phraseMenuOpen,
     outlineOpen,
     outlineRows,
     outlineFocusIdx,
@@ -676,28 +681,10 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   // Keep a consistent fixed height across views so switching turns, outline, or edit never jumps.
   // Paseo's PluginPopoverSurface caps wide popovers at 420x440 (396px wide inside 12px padding).
   const sheetStyle = layout.compact
-    ? { width: "100%" as const, maxWidth: "100%" as const, height: compactSheetHeight }
-    : { width: 388, maxWidth: "100%" as const, height: DESKTOP_SHEET_MAX_HEIGHT };
+    ? { position: "relative" as const, width: "100%" as const, maxWidth: "100%" as const, height: compactSheetHeight }
+    : { position: "relative" as const, width: 388, maxWidth: "100%" as const, height: DESKTOP_SHEET_MAX_HEIGHT };
 
-  const followUpRow = followUps.length ? (
-    <RNScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 1 }}
-    >
-      {followUps.map((followUp) => (
-        <PhraseChip
-          key={followUp.label}
-          theme={theme}
-          palette={palette}
-          label={followUp.label}
-          disabled={!canInsert}
-          onPress={() => void insert(followUp.text)}
-        />
-      ))}
-    </RNScrollView>
-  ) : null;
-
+  const showPhraseMenu = phraseMenuOpen && canInsert && followUps.length > 0;
   const insertLabel = draft === null && count > 0 ? t("sheet.quickInsert", { count }) : t("sheet.insert");
   const statusText =
     draft !== null
@@ -712,8 +699,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             : t("sheet.pickedParagraphs", { count })
         : null;
   const footer = (
-    <View style={{ flexShrink: 0, borderTopWidth: 1, borderTopColor: colors.border, marginTop: 2, paddingTop: 8, gap: 8 }}>
-      {followUpRow}
+    <View style={{ flexShrink: 0, borderTopWidth: 1, borderTopColor: colors.border, marginTop: 2, paddingTop: 8 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
         {statusText ? (
           <Text
@@ -737,15 +723,113 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             label={t("sheet.edit")}
             icon="Pencil"
             disabled={!count}
-            onPress={() => setDraft(joinBlocks(selectedBlocks))}
+            onPress={() => {
+              setPhraseMenuOpen(false);
+              setDraft(joinBlocks(selectedBlocks));
+            }}
           />
         ) : (
-          <SmallButton theme={theme} label={t("sheet.back")} icon="ArrowLeft" onPress={() => setDraft(null)} />
+          <SmallButton
+            theme={theme}
+            label={t("sheet.back")}
+            icon="ArrowLeft"
+            onPress={() => {
+              setPhraseMenuOpen(false);
+              setDraft(null);
+            }}
+          />
         )}
-        <SmallButton theme={theme} label={insertLabel} primary disabled={!canInsert} onPress={() => void insert()} />
+        {followUps.length > 0 ? (
+          <SplitInsertButton
+            theme={theme}
+            label={insertLabel}
+            menuLabel={t("sheet.followUpMenuTitle")}
+            menuOpen={showPhraseMenu}
+            disabled={!canInsert}
+            onInsert={() => {
+              setPhraseMenuOpen(false);
+              void insert();
+            }}
+            onToggleMenu={() => setPhraseMenuOpen((open) => !open)}
+          />
+        ) : (
+          <SmallButton theme={theme} label={insertLabel} primary disabled={!canInsert} onPress={() => void insert()} />
+        )}
       </View>
     </View>
   );
+
+  const phraseMenuOverlay = showPhraseMenu ? (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("sheet.back")}
+        onPress={() => setPhraseMenuOpen(false)}
+        style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 20 }}
+      />
+      <View
+        style={{
+          position: "absolute",
+          right: 0,
+          bottom: 42,
+          width: 248,
+          maxWidth: "88%",
+          zIndex: 30,
+          borderRadius: 10,
+          borderWidth: 1,
+          borderColor: colors.border,
+          backgroundColor: colors.surface1,
+          padding: 5,
+          shadowColor: "#000",
+          shadowOffset: { width: 0, height: 6 },
+          shadowOpacity: 0.28,
+          shadowRadius: 14,
+          elevation: 8,
+        }}
+      >
+        <Text
+          numberOfLines={1}
+          style={{
+            color: colors.foregroundMuted,
+            fontSize: 11,
+            fontWeight: "500",
+            paddingHorizontal: 8,
+            paddingTop: 3,
+            paddingBottom: 5,
+          }}
+        >
+          {t("sheet.followUpMenuTitle")}
+        </Text>
+        <RNScrollView nestedScrollEnabled style={{ maxHeight: 204 }} contentContainerStyle={{ gap: 2 }}>
+          {followUps.map((followUp) => (
+            <Pressable
+              key={followUp.label}
+              accessibilityRole="button"
+              accessibilityLabel={followUp.label}
+              onPress={() => {
+                setPhraseMenuOpen(false);
+                void insert(followUp.text);
+              }}
+              style={({ pressed }) => ({
+                paddingVertical: 6.5,
+                paddingHorizontal: 8,
+                borderRadius: 7,
+                backgroundColor: pressed ? palette.pressBg : "transparent",
+                gap: 1,
+              })}
+            >
+              <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12.5, fontWeight: "500" }}>
+                {followUp.label}
+              </Text>
+              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+                {followUp.text}
+              </Text>
+            </Pressable>
+          ))}
+        </RNScrollView>
+      </View>
+    </>
+  ) : null;
 
   if (error) {
     return (
@@ -785,6 +869,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           }}
         />
         {footer}
+        {phraseMenuOverlay}
       </View>
     );
   }
@@ -1281,6 +1366,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         {bodyContent}
       </RNScrollView>
       {footer}
+      {phraseMenuOverlay}
     </View>
   );
 }
@@ -1991,43 +2077,70 @@ function Segmented<Value extends string>({
   );
 }
 
-function PhraseChip({
+function SplitInsertButton({
   theme,
-  palette,
   label,
+  menuLabel,
+  menuOpen,
   disabled,
-  onPress,
+  onInsert,
+  onToggleMenu,
 }: {
   theme: Theme;
-  palette: SheetPalette;
   label: string;
+  menuLabel: string;
+  menuOpen: boolean;
   disabled?: boolean;
-  onPress(): void;
+  onInsert(): void;
+  onToggleMenu(): void;
 }) {
   const colors = theme.colors;
+  const dividerColor = withAlpha(colors.accentForeground, 0.28) ?? colors.border;
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => ({
+    <View
+      style={{
         flexDirection: "row",
-        alignItems: "center",
-        gap: 4,
-        paddingVertical: 4.5,
-        paddingHorizontal: 10,
-        borderRadius: 999,
+        alignItems: "stretch",
+        borderRadius: 8,
+        overflow: "hidden",
         flexShrink: 0,
-        opacity: disabled ? 0.4 : 1,
-        backgroundColor: pressed && !disabled ? palette.accentSoft : colors.surface1,
-        borderWidth: 1,
-        borderColor: pressed && !disabled ? palette.accentBorder : colors.border,
-      })}
+        backgroundColor: colors.accent,
+        opacity: disabled ? 0.42 : 1,
+      }}
     >
-      <Icon name="CornerDownLeft" size={11} color={disabled ? colors.foregroundMuted : colors.accent} />
-      <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "500" }}>{label}</Text>
-    </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        disabled={disabled}
+        onPress={onInsert}
+        style={({ pressed }) => ({
+          flexDirection: "row",
+          alignItems: "center",
+          paddingVertical: 6.5,
+          paddingLeft: 12,
+          paddingRight: 10,
+          opacity: pressed && !disabled ? 0.8 : 1,
+        })}
+      >
+        <Text style={{ color: colors.accentForeground, fontSize: 12.5, fontWeight: "600" }}>{label}</Text>
+      </Pressable>
+      <View style={{ width: 1, marginVertical: 5, backgroundColor: dividerColor }} />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={menuLabel}
+        accessibilityState={{ expanded: menuOpen }}
+        disabled={disabled}
+        onPress={onToggleMenu}
+        style={({ pressed }) => ({
+          alignItems: "center",
+          justifyContent: "center",
+          paddingHorizontal: 7,
+          opacity: pressed && !disabled ? 0.8 : 1,
+        })}
+      >
+        <Icon name={menuOpen ? "ChevronUp" : "ChevronDown"} size={13} color={colors.accentForeground} />
+      </Pressable>
+    </View>
   );
 }
 
