@@ -169,6 +169,8 @@ interface SheetPalette {
   readonly accentBadgeBg: string;
   readonly pressBg: string;
   readonly guideColor: string;
+  readonly cardBg: string;
+  readonly cardBorder: string;
 }
 
 export function QuoteSheet(props: PluginButtonContentProps) {
@@ -777,8 +779,8 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           zIndex: 30,
           borderRadius: 10,
           borderWidth: 1,
-          borderColor: colors.border,
-          backgroundColor: colors.surface1,
+          borderColor: palette.cardBorder,
+          backgroundColor: palette.cardBg,
           padding: 5,
           shadowColor: "#000",
           shadowOffset: { width: 0, height: 6 },
@@ -960,8 +962,8 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
                 paddingHorizontal: 10,
                 borderRadius: 8,
                 borderWidth: 1,
-                borderColor: colors.border,
-                backgroundColor: pressed ? palette.pressBg : colors.surface1,
+                borderColor: palette.cardBorder,
+                backgroundColor: pressed ? palette.pressBg : palette.cardBg,
                 alignItems: "center",
                 opacity: loadingOlder ? 0.6 : 1,
               })}
@@ -1007,12 +1009,12 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
                     paddingHorizontal: 9,
                     borderRadius: 8,
                     borderWidth: 1,
-                    borderColor: isCurrent || isFocused ? palette.accentBorder : colors.border,
+                    borderColor: isCurrent || isFocused ? palette.accentBorder : palette.cardBorder,
                     backgroundColor: pressed
                       ? palette.pressBg
                       : isCurrent
                         ? palette.accentSoft
-                        : colors.surface1,
+                        : palette.cardBg,
                     gap: 3,
                   })}
                 >
@@ -1286,14 +1288,14 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         <View
           key={prompt.key}
           style={{
-            marginBottom: 6,
-            paddingVertical: 5,
-            paddingHorizontal: 5,
+            marginBottom: 10,
+            paddingVertical: 6,
+            paddingHorizontal: 6,
             borderRadius: 9,
             borderWidth: 1,
-            borderColor: colors.border,
-            backgroundColor: colors.surface1,
-            gap: 1,
+            borderColor: palette.cardBorder,
+            backgroundColor: palette.cardBg,
+            gap: 2,
           }}
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 6, paddingBottom: 2 }}>
@@ -1321,8 +1323,8 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             marginBottom: 4,
             borderRadius: 8,
             borderWidth: 1,
-            borderColor: colors.border,
-            backgroundColor: pressed ? palette.pressBg : colors.surface1,
+            borderColor: palette.cardBorder,
+            backgroundColor: pressed ? palette.pressBg : palette.cardBg,
           })}
         >
           <Text style={{ color: colors.foregroundMuted, fontSize: 12, fontWeight: "500" }}>
@@ -2176,9 +2178,9 @@ function SmallButton({
         flexShrink: 0,
         alignSelf: "flex-start",
         opacity: disabled ? 0.42 : pressed ? 0.8 : 1,
-        backgroundColor: primary ? colors.accent : colors.surface1,
+        backgroundColor: primary ? colors.accent : colors.surface2,
         borderWidth: primary ? 0 : 1,
-        borderColor: colors.border,
+        borderColor: withAlpha(colors.foreground, 0.14) ?? colors.border,
       })}
     >
       {icon ? <Icon name={icon} size={12.5} color={primary ? colors.accentForeground : colors.foregroundMuted} /> : null}
@@ -2274,6 +2276,8 @@ function deriveSheetPalette(colors: Theme["colors"]): SheetPalette {
     accentBadgeBg: withAlpha(colors.accent, dark ? 0.24 : 0.12) ?? colors.surface2,
     pressBg: dark ? "rgba(255, 255, 255, 0.06)" : "rgba(24, 24, 27, 0.05)",
     guideColor: dark ? "rgba(255, 255, 255, 0.15)" : "rgba(24, 24, 27, 0.12)",
+    cardBg: colors.surface2,
+    cardBorder: dark ? "rgba(255, 255, 255, 0.16)" : "rgba(24, 24, 27, 0.14)",
   };
 }
 
