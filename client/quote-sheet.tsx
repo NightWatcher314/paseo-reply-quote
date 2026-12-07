@@ -5,13 +5,14 @@ import {
   useTranslation,
   type PluginButtonContentProps,
 } from "@getpaseo/plugin/client";
-import { Icon, Loading, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, Loading, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Platform,
   Pressable,
-  ScrollView as HorizontalScrollView,
+  ScrollView as RNScrollView,
   Text,
+  useWindowDimensions,
   View,
   type ScrollView as NativeScrollView,
 } from "react-native";
@@ -327,11 +328,13 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
       if (open) {
         setOutlineQuery("");
       } else {
-        setOutlineFocusIdx(clampedPage);
+        outlineScrolled.current = false;
+        const total = state?.replies.length ?? 1;
+        setOutlineFocusIdx(Math.max(0, total - 1 - clampedPage));
       }
       return !open;
     });
-  }, [clampedPage]);
+  }, [state, clampedPage]);
 
   const jumpToTurn = useCallback((targetPage: number) => {
     setPage(targetPage);
@@ -505,8 +508,10 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     if (!outlineOpen || !state?.replies.length) return [];
     const total = state.replies.length;
     const rows = [];
-    for (let pageIndex = 0; pageIndex < total; pageIndex++) {
-      const turn = state.replies[total - 1 - pageIndex];
+    // Chronological timeline order: oldest at the top, latest at the bottom.
+    for (let idx = 0; idx < total; idx++) {
+      const turn = state.replies[idx];
+      const pageIndex = total - 1 - idx;
       const entry = buildOutlineEntry(turn);
       if (normalizedOutlineQuery && !entry.searchText.includes(normalizedOutlineQuery)) continue;
       const hasSelection =
@@ -659,18 +664,23 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
 
   const scrollRef = useRef<NativeScrollView>(null);
   const scrolledKey = useRef<string | null>(null);
+  const outlineScrollRef = useRef<NativeScrollView>(null);
+  const outlineScrolled = useRef(false);
+  const { height: windowHeight } = useWindowDimensions();
+  const compactSheetHeight = Math.round(Math.min(540, Math.max(420, windowHeight * 0.62)));
   const colors = theme.colors;
   const palette = useMemo(() => deriveSheetPalette(colors), [colors]);
   const count = selectedBlocks.length;
   const otherTurnsCount = Math.max(0, count - currentTurnSelectedCount);
   const canInsert = draft !== null ? !!draft.trim() : count > 0;
+  // Keep a consistent fixed height across views so switching turns, outline, or edit never jumps.
   // Paseo's PluginPopoverSurface caps wide popovers at 420x440 (396px wide inside 12px padding).
   const sheetStyle = layout.compact
-    ? { width: "100%" as const, maxWidth: "100%" as const }
-    : { width: 388, maxWidth: "100%" as const, maxHeight: DESKTOP_SHEET_MAX_HEIGHT };
+    ? { width: "100%" as const, maxWidth: "100%" as const, height: compactSheetHeight }
+    : { width: 388, maxWidth: "100%" as const, height: DESKTOP_SHEET_MAX_HEIGHT };
 
   const followUpRow = followUps.length ? (
-    <HorizontalScrollView
+    <RNScrollView
       horizontal
       showsHorizontalScrollIndicator={false}
       contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 1 }}
@@ -685,38 +695,42 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           onPress={() => void insert(followUp.text)}
         />
       ))}
-    </HorizontalScrollView>
+    </RNScrollView>
   ) : null;
 
   const insertLabel = draft === null && count > 0 ? t("sheet.quickInsert", { count }) : t("sheet.insert");
+  const statusText =
+    draft !== null
+      ? t("sheet.editing")
+      : count > 0
+        ? granularity === "sentence"
+          ? otherTurnsCount > 0
+            ? `${t("sheet.pickedSentences", { count })} · ${t("sheet.pickedOtherTurns", { count: otherTurnsCount })}`
+            : t("sheet.pickedSentences", { count })
+          : otherTurnsCount > 0
+            ? `${t("sheet.pickedParagraphs", { count })} · ${t("sheet.pickedOtherTurns", { count: otherTurnsCount })}`
+            : t("sheet.pickedParagraphs", { count })
+        : null;
   const footer = (
     <View style={{ flexShrink: 0, borderTopWidth: 1, borderTopColor: colors.border, marginTop: 2, paddingTop: 8, gap: 8 }}>
       {followUpRow}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <Text
-          numberOfLines={1}
-          style={{
-            flex: 1,
-            minWidth: 0,
-            color: count > 0 || draft !== null ? colors.foreground : colors.foregroundMuted,
-            fontSize: 12,
-            fontWeight: count > 0 || draft !== null ? "500" : undefined,
-          }}
-        >
-          {draft !== null
-            ? t("sheet.editing")
-            : granularity === "sentence"
-              ? count
-                ? otherTurnsCount > 0
-                  ? `${t("sheet.pickedSentences", { count })} · ${t("sheet.pickedOtherTurns", { count: otherTurnsCount })}`
-                  : t("sheet.pickedSentences", { count })
-                : t("sheet.pickSentences")
-              : count
-                ? otherTurnsCount > 0
-                  ? `${t("sheet.pickedParagraphs", { count })} · ${t("sheet.pickedOtherTurns", { count: otherTurnsCount })}`
-                  : t("sheet.pickedParagraphs", { count })
-                : t("sheet.pickParagraphs")}
-        </Text>
+        {statusText ? (
+          <Text
+            numberOfLines={1}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              color: colors.foreground,
+              fontSize: 12,
+              fontWeight: "500",
+            }}
+          >
+            {statusText}
+          </Text>
+        ) : (
+          <View style={{ flex: 1 }} />
+        )}
         {draft === null ? (
           <SmallButton
             theme={theme}
@@ -758,8 +772,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           autoFocus
           textAlignVertical="top"
           style={{
-            height: layout.compact ? 220 : 196,
-            flexShrink: 1,
+            flex: 1,
             minHeight: 120,
             color: colors.foreground,
             backgroundColor: colors.surface1,
@@ -840,10 +853,39 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             ) : null}
           </View>
         </View>
-        <ScrollView
-          style={layout.compact ? { maxHeight: 320 } : { flexShrink: 1, minHeight: 160, maxHeight: 290 }}
+        <RNScrollView
+          ref={outlineScrollRef}
+          nestedScrollEnabled
+          style={{ flex: 1, minHeight: 0 }}
           contentContainerStyle={{ gap: 4, paddingVertical: 2 }}
+          onContentSizeChange={(_, contentHeight) => {
+            if (contentHeight <= 0 || outlineScrolled.current || normalizedOutlineQuery) return;
+            outlineScrolled.current = true;
+            outlineScrollRef.current?.scrollToEnd({ animated: false });
+          }}
         >
+          {state.hasOlder ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={loadingOlder}
+              onPress={() => void loadOlderBatch(false)}
+              style={({ pressed }) => ({
+                marginBottom: 4,
+                paddingVertical: 8,
+                paddingHorizontal: 10,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: colors.border,
+                backgroundColor: pressed ? palette.pressBg : colors.surface1,
+                alignItems: "center",
+                opacity: loadingOlder ? 0.6 : 1,
+              })}
+            >
+              <Text style={{ color: colors.foregroundMuted, fontSize: 12, fontWeight: "500" }}>
+                {loadingOlder ? t("sheet.loading") : t("sheet.outlineLoadMore")}
+              </Text>
+            </Pressable>
+          ) : null}
           {outlineRows.length === 0 ? (
             <View style={{ paddingVertical: 18, alignItems: "center" }}>
               <Text style={{ color: colors.foregroundMuted, fontSize: 12.5 }}>{t("sheet.outlineEmpty")}</Text>
@@ -943,29 +985,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
               );
             })
           )}
-          {state.hasOlder ? (
-            <Pressable
-              accessibilityRole="button"
-              disabled={loadingOlder}
-              onPress={() => void loadOlderBatch(false)}
-              style={({ pressed }) => ({
-                marginTop: 4,
-                paddingVertical: 8,
-                paddingHorizontal: 10,
-                borderRadius: 8,
-                borderWidth: 1,
-                borderColor: colors.border,
-                backgroundColor: pressed ? palette.pressBg : colors.surface1,
-                alignItems: "center",
-                opacity: loadingOlder ? 0.6 : 1,
-              })}
-            >
-              <Text style={{ color: colors.foregroundMuted, fontSize: 12, fontWeight: "500" }}>
-                {loadingOlder ? t("sheet.loading") : t("sheet.outlineLoadMore")}
-              </Text>
-            </Pressable>
-          ) : null}
-        </ScrollView>
+        </RNScrollView>
       </View>
     );
   }
@@ -1030,7 +1050,8 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           <NavButton
             theme={theme}
             palette={palette}
-            label={loadingOlder ? t("sheet.loading") : t("sheet.older")}
+            icon="ChevronLeft"
+            label={t("sheet.older")}
             disabled={!canGoOlder || loadingOlder}
             onPress={() => void goOlder()}
           />
@@ -1061,6 +1082,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           <NavButton
             theme={theme}
             palette={palette}
+            icon="ChevronRight"
             label={t("sheet.newer")}
             disabled={clampedPage === 0}
             onPress={() => setPage(clampedPage - 1)}
@@ -1244,26 +1266,20 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   return (
     <View style={sheetStyle}>
       {header}
-      {layout.compact ? (
-        // On compact sheets, Paseo's MenuSheetSurface already wraps plugin content in a
-        // dynamic-sizing BottomSheetScrollView. Nesting the plugin UI ScrollView here creates a
-        // second BottomSheetScrollView whose contentHeight overwrites the sheet's total height.
-        <View style={{ paddingVertical: 6, gap: 1 }}>{bodyContent}</View>
-      ) : (
-        <ScrollView
-          key={reply.key}
-          ref={scrollRef}
-          style={{ flexShrink: 1, minHeight: 0 }}
-          contentContainerStyle={{ paddingVertical: 6, gap: 1 }}
-          onContentSizeChange={(_, contentHeight) => {
-            if (contentHeight <= 0 || scrolledKey.current === reply.key) return;
-            scrolledKey.current = reply.key;
-            scrollRef.current?.scrollToEnd({ animated: false });
-          }}
-        >
-          {bodyContent}
-        </ScrollView>
-      )}
+      <RNScrollView
+        key={reply.key}
+        ref={scrollRef}
+        nestedScrollEnabled
+        style={{ flex: 1, minHeight: 0 }}
+        contentContainerStyle={{ paddingVertical: 6, gap: 1 }}
+        onContentSizeChange={(_, contentHeight) => {
+          if (contentHeight <= 0 || scrolledKey.current === reply.key) return;
+          scrolledKey.current = reply.key;
+          scrollRef.current?.scrollToEnd({ animated: false });
+        }}
+      >
+        {bodyContent}
+      </RNScrollView>
       {footer}
     </View>
   );
@@ -2069,12 +2085,14 @@ function SmallButton({
 function NavButton({
   theme,
   palette,
+  icon,
   label,
   disabled,
   onPress,
 }: {
   theme: Theme;
   palette: SheetPalette;
+  icon: "ChevronLeft" | "ChevronRight";
   label: string;
   disabled?: boolean;
   onPress(): void;
@@ -2088,15 +2106,17 @@ function NavButton({
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => ({
-        paddingVertical: 4,
-        paddingHorizontal: 7,
-        borderRadius: 6,
+        width: 28,
+        height: 26,
+        borderRadius: 7,
+        alignItems: "center",
+        justifyContent: "center",
         flexShrink: 0,
         opacity: disabled ? 0.3 : 1,
         backgroundColor: pressed && !disabled ? palette.pressBg : "transparent",
       })}
     >
-      <Text style={{ color: colors.foregroundMuted, fontSize: 12, fontWeight: "500" }}>{label}</Text>
+      <Icon name={icon} size={15} color={colors.foregroundMuted} />
     </Pressable>
   );
 }
