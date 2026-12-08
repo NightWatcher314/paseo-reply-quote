@@ -220,7 +220,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   const [outlineFocusIdx, setOutlineFocusIdx] = useState(0);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
-  const [phraseMenuOpen, setPhraseMenuOpen] = useState(false);
+  const [phraseMenuAnchor, setPhraseMenuAnchor] = useState<"top" | "bottom" | null>(null);
   const alive = useRef(true);
   useEffect(() => () => void (alive.current = false), []);
   const clampedPage = state?.replies.length ? Math.min(page, state.replies.length - 1) : 0;
@@ -342,11 +342,11 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
       } else {
         outlineScrolled.current = false;
         const total = state?.replies.length ?? 1;
-        setOutlineFocusIdx(Math.max(0, total - 1 - clampedPage));
+        setOutlineFocusIdx(layout.compact ? clampedPage : Math.max(0, total - 1 - clampedPage));
       }
       return !open;
     });
-  }, [state, clampedPage]);
+  }, [state, clampedPage, layout.compact]);
 
   const jumpToTurn = useCallback((targetPage: number) => {
     scrollToBottomOnOpen.current = false;
@@ -543,8 +543,11 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     if (!outlineOpen || !state?.replies.length) return [];
     const total = state.replies.length;
     const rows = [];
-    // Chronological timeline order: oldest at the top, latest at the bottom.
-    for (let idx = 0; idx < total; idx++) {
+    // Desktop keeps chronological order (oldest top, latest bottom with auto scrollToEnd).
+    // Compact mobile delegates scrolling to Paseo's outer MenuSheetScrollView, which starts at
+    // scroll top, so newest-first puts recent turns immediately under the user's thumb.
+    for (let step = 0; step < total; step++) {
+      const idx = layout.compact ? total - 1 - step : step;
       const turn = state.replies[idx];
       const pageIndex = total - 1 - idx;
       const entry = buildOutlineEntry(turn);
@@ -554,7 +557,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
       rows.push({ pageIndex, entry, hasSelection });
     }
     return rows;
-  }, [outlineOpen, state, normalizedOutlineQuery, selected]);
+  }, [outlineOpen, state, normalizedOutlineQuery, selected, layout.compact]);
 
   // Desktop/web keyboard navigation: O toggles outline, ↑/↓ move focus, Space toggles block, Enter inserts/jumps, Esc closes.
   useEffect(() => {
@@ -666,14 +669,14 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         if (canGoOlder && !loadingOlder) {
           event.preventDefault();
           event.stopPropagation();
-          setPhraseMenuOpen(false);
+          setPhraseMenuAnchor(null);
           void goOlder();
         }
       } else if (event.key === "ArrowRight") {
         if (clampedPage > 0) {
           event.preventDefault();
           event.stopPropagation();
-          setPhraseMenuOpen(false);
+          setPhraseMenuAnchor(null);
           setPage(clampedPage - 1);
         }
       } else if (event.key && /^[1-9]$/.test(event.key) && selectedBlocks.length > 0) {
@@ -681,7 +684,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         if (phrase) {
           event.preventDefault();
           event.stopPropagation();
-          setPhraseMenuOpen(false);
+          setPhraseMenuAnchor(null);
           void insert(phrase.text);
         }
       } else if (event.key === "Enter" && selectedBlocks.length > 0) {
@@ -690,9 +693,9 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         void insert();
       } else if (event.key === "Escape") {
         event.preventDefault();
-        if (phraseMenuOpen) {
+        if (phraseMenuAnchor !== null) {
           event.stopPropagation();
-          setPhraseMenuOpen(false);
+          setPhraseMenuAnchor(null);
         } else if (filterOpen) {
           setFilterOpen(false);
           setFilterQuery("");
@@ -705,7 +708,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     return () => doc.removeEventListener("keydown", onKeyDown, true);
   }, [
     draft,
-    phraseMenuOpen,
+    phraseMenuAnchor,
     outlineOpen,
     outlineRows,
     outlineFocusIdx,
@@ -753,19 +756,24 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   const outlineScrollRef = useRef<NativeScrollView>(null);
   const outlineScrolled = useRef(false);
   const { height: windowHeight } = useWindowDimensions();
-  const compactSheetHeight = Math.round(Math.min(540, Math.max(420, windowHeight * 0.62)));
+  const compactSheetMinHeight = Math.round(Math.min(360, Math.max(260, windowHeight * 0.36)));
   const colors = theme.colors;
   const palette = useMemo(() => deriveSheetPalette(colors), [colors]);
   const count = selectedBlocks.length;
   const otherTurnsCount = Math.max(0, count - currentTurnSelectedCount);
   const canInsert = draft !== null ? !!draft.trim() : count > 0;
-  // Keep a consistent fixed height across views so switching turns, outline, or edit never jumps.
-  // Paseo's PluginPopoverSurface caps wide popovers at 420x440 (396px wide inside 12px padding).
+  // On compact mobile sheets, Paseo's MenuSheetSurface already wraps plugin content in a
+  // dynamic-sizing BottomSheetScrollView with enableContentPanningGesture. Keeping a single scroll
+  // owner (plain Views inside a minHeight container) avoids gesture deadlock while preventing
+  // jarring collapses when switching turns or views. Desktop popovers keep a fixed 404px box.
   const sheetStyle = layout.compact
-    ? { position: "relative" as const, width: "100%" as const, maxWidth: "100%" as const, height: compactSheetHeight }
+    ? { position: "relative" as const, width: "100%" as const, maxWidth: "100%" as const, minHeight: compactSheetMinHeight }
     : { position: "relative" as const, width: 388, maxWidth: "100%" as const, height: DESKTOP_SHEET_MAX_HEIGHT };
 
-  const showPhraseMenu = phraseMenuOpen && canInsert;
+  const showPhraseMenu = phraseMenuAnchor !== null && canInsert;
+  useEffect(() => {
+    if (!canInsert && phraseMenuAnchor !== null) setPhraseMenuAnchor(null);
+  }, [canInsert, phraseMenuAnchor]);
   const insertLabel = draft === null && count > 0 ? t("sheet.quickInsert", { count }) : t("sheet.insert");
   const statusText =
     draft !== null
@@ -779,8 +787,139 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             ? `${t("sheet.pickedParagraphs", { count })} · ${t("sheet.pickedOtherTurns", { count: otherTurnsCount })}`
             : t("sheet.pickedParagraphs", { count })
         : null;
+
+  const phraseMenuItems = (
+    <>
+      {followUps.length > 0 ? (
+        <>
+          <Text
+            numberOfLines={1}
+            style={{
+              color: colors.foregroundMuted,
+              fontSize: 11,
+              fontWeight: "500",
+              paddingHorizontal: 8,
+              paddingTop: 3,
+              paddingBottom: 5,
+            }}
+          >
+            {t("sheet.followUpMenuTitle")}
+          </Text>
+          {layout.compact ? (
+            <View style={{ gap: 2 }}>
+              {followUps.map((followUp) => (
+                <Pressable
+                  key={followUp.label}
+                  accessibilityRole="button"
+                  accessibilityLabel={followUp.label}
+                  onPress={() => {
+                    setPhraseMenuAnchor(null);
+                    void insert(followUp.text);
+                  }}
+                  style={({ pressed }) => ({
+                    paddingVertical: 7.5,
+                    paddingHorizontal: 8,
+                    borderRadius: 7,
+                    backgroundColor: pressed ? palette.pressBg : "transparent",
+                    gap: 1,
+                  })}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={{ color: colors.foreground, fontSize: 12.5, fontWeight: "500" }}
+                  >
+                    {followUp.label}
+                  </Text>
+                  <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+                    {followUp.text}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : (
+            <RNScrollView nestedScrollEnabled style={{ maxHeight: 204 }} contentContainerStyle={{ gap: 2 }}>
+              {followUps.map((followUp, index) => (
+                <Pressable
+                  key={followUp.label}
+                  accessibilityRole="button"
+                  accessibilityLabel={followUp.label}
+                  onPress={() => {
+                    setPhraseMenuAnchor(null);
+                    void insert(followUp.text);
+                  }}
+                  style={({ pressed }) => ({
+                    paddingVertical: 6.5,
+                    paddingHorizontal: 8,
+                    borderRadius: 7,
+                    backgroundColor: pressed ? palette.pressBg : "transparent",
+                    gap: 1,
+                  })}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <Text
+                      numberOfLines={1}
+                      style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: 12.5, fontWeight: "500" }}
+                    >
+                      {followUp.label}
+                    </Text>
+                    {Platform.OS === "web" && index < 9 ? (
+                      <Text style={{ color: colors.foregroundMuted, fontSize: 10.5, fontFamily: "monospace" }}>
+                        {index + 1}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+                    {followUp.text}
+                  </Text>
+                </Pressable>
+              ))}
+            </RNScrollView>
+          )}
+          <View style={{ height: 1, backgroundColor: palette.guideColor, marginVertical: 4, marginHorizontal: 4 }} />
+        </>
+      ) : null}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("sheet.copyQuote")}
+        onPress={() => {
+          setPhraseMenuAnchor(null);
+          void copyQuote();
+        }}
+        style={({ pressed }) => ({
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 7,
+          paddingVertical: 7,
+          paddingHorizontal: 8,
+          borderRadius: 7,
+          backgroundColor: pressed ? palette.pressBg : "transparent",
+        })}
+      >
+        <Icon name="Copy" size={13} color={colors.foregroundMuted} />
+        <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12.5, fontWeight: "500" }}>
+          {t("sheet.copyQuote")}
+        </Text>
+      </Pressable>
+    </>
+  );
+
+  const inlinePhraseMenuCard = (
+    <View
+      style={{
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: palette.cardBorder,
+        backgroundColor: palette.cardBg,
+        padding: 5,
+      }}
+    >
+      {phraseMenuItems}
+    </View>
+  );
+
   const footer = (
-    <View style={{ flexShrink: 0, borderTopWidth: 1, borderTopColor: colors.border, marginTop: 2, paddingTop: 8 }}>
+    <View style={{ flexShrink: 0, borderTopWidth: 1, borderTopColor: colors.border, marginTop: 2, paddingTop: 8, gap: 8 }}>
+      {layout.compact && showPhraseMenu && phraseMenuAnchor === "bottom" ? inlinePhraseMenuCard : null}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
         {statusText ? (
           draft === null && otherTurnsCount > 0 ? (
@@ -788,7 +927,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
               accessibilityRole="button"
               accessibilityLabel={t("sheet.outlineToggle")}
               onPress={() => {
-                setPhraseMenuOpen(false);
+                setPhraseMenuAnchor(null);
                 toggleOutline();
               }}
               style={({ pressed }) => ({
@@ -839,7 +978,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
               label={t("sheet.edit")}
               icon="Pencil"
               onPress={() => {
-                setPhraseMenuOpen(false);
+                setPhraseMenuAnchor(null);
                 setDraft(joinBlocks(selectedBlocks));
               }}
             />
@@ -850,7 +989,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             label={t("sheet.back")}
             icon="ArrowLeft"
             onPress={() => {
-              setPhraseMenuOpen(false);
+              setPhraseMenuAnchor(null);
               setDraft(null);
             }}
           />
@@ -859,126 +998,51 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           theme={theme}
           label={insertLabel}
           menuLabel={followUps.length > 0 ? t("sheet.followUpMenuTitle") : t("sheet.copyQuote")}
-          menuOpen={showPhraseMenu}
+          menuOpen={showPhraseMenu && phraseMenuAnchor === "bottom"}
           disabled={!canInsert}
           onInsert={() => {
-            setPhraseMenuOpen(false);
+            setPhraseMenuAnchor(null);
             void insert();
           }}
-          onToggleMenu={() => setPhraseMenuOpen((open) => !open)}
+          onToggleMenu={() => setPhraseMenuAnchor((current) => (current === "bottom" ? null : "bottom"))}
         />
       </View>
     </View>
   );
 
-  const phraseMenuOverlay = showPhraseMenu ? (
-    <>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t("sheet.back")}
-        onPress={() => setPhraseMenuOpen(false)}
-        style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 20 }}
-      />
-      <View
-        style={{
-          position: "absolute",
-          right: 0,
-          bottom: 42,
-          width: 248,
-          maxWidth: "88%",
-          zIndex: 30,
-          borderRadius: 10,
-          borderWidth: 1,
-          borderColor: palette.cardBorder,
-          backgroundColor: palette.cardBg,
-          padding: 5,
-          shadowColor: "#000",
-          shadowOffset: { width: 0, height: 6 },
-          shadowOpacity: 0.28,
-          shadowRadius: 14,
-          elevation: 8,
-        }}
-      >
-        {followUps.length > 0 ? (
-          <>
-            <Text
-              numberOfLines={1}
-              style={{
-                color: colors.foregroundMuted,
-                fontSize: 11,
-                fontWeight: "500",
-                paddingHorizontal: 8,
-                paddingTop: 3,
-                paddingBottom: 5,
-              }}
-            >
-              {t("sheet.followUpMenuTitle")}
-            </Text>
-            <RNScrollView nestedScrollEnabled style={{ maxHeight: 204 }} contentContainerStyle={{ gap: 2 }}>
-              {followUps.map((followUp, index) => (
-                <Pressable
-                  key={followUp.label}
-                  accessibilityRole="button"
-                  accessibilityLabel={followUp.label}
-                  onPress={() => {
-                    setPhraseMenuOpen(false);
-                    void insert(followUp.text);
-                  }}
-                  style={({ pressed }) => ({
-                    paddingVertical: 6.5,
-                    paddingHorizontal: 8,
-                    borderRadius: 7,
-                    backgroundColor: pressed ? palette.pressBg : "transparent",
-                    gap: 1,
-                  })}
-                >
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                    <Text
-                      numberOfLines={1}
-                      style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: 12.5, fontWeight: "500" }}
-                    >
-                      {followUp.label}
-                    </Text>
-                    {Platform.OS === "web" && index < 9 ? (
-                      <Text style={{ color: colors.foregroundMuted, fontSize: 10.5, fontFamily: "monospace" }}>
-                        {index + 1}
-                      </Text>
-                    ) : null}
-                  </View>
-                  <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11 }}>
-                    {followUp.text}
-                  </Text>
-                </Pressable>
-              ))}
-            </RNScrollView>
-            <View style={{ height: 1, backgroundColor: palette.guideColor, marginVertical: 4, marginHorizontal: 4 }} />
-          </>
-        ) : null}
+  const phraseMenuOverlay =
+    !layout.compact && showPhraseMenu ? (
+      <>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={t("sheet.copyQuote")}
-          onPress={() => {
-            setPhraseMenuOpen(false);
-            void copyQuote();
+          accessibilityLabel={t("sheet.back")}
+          onPress={() => setPhraseMenuAnchor(null)}
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 20 }}
+        />
+        <View
+          style={{
+            position: "absolute",
+            right: 0,
+            bottom: 42,
+            width: 248,
+            maxWidth: "88%",
+            zIndex: 30,
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor: palette.cardBorder,
+            backgroundColor: palette.cardBg,
+            padding: 5,
+            shadowColor: "#000",
+            shadowOffset: { width: 0, height: 6 },
+            shadowOpacity: 0.28,
+            shadowRadius: 14,
+            elevation: 8,
           }}
-          style={({ pressed }) => ({
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 7,
-            paddingVertical: 7,
-            paddingHorizontal: 8,
-            borderRadius: 7,
-            backgroundColor: pressed ? palette.pressBg : "transparent",
-          })}
         >
-          <Icon name="Copy" size={13} color={colors.foregroundMuted} />
-          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12.5, fontWeight: "500" }}>
-            {t("sheet.copyQuote")}
-          </Text>
-        </Pressable>
-      </View>
-    </>
-  ) : null;
+          {phraseMenuItems}
+        </View>
+      </>
+    ) : null;
 
   if (error) {
     return (
@@ -1005,7 +1069,8 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           autoFocus
           textAlignVertical="top"
           style={{
-            flex: 1,
+            flex: layout.compact ? undefined : 1,
+            height: layout.compact ? 220 : undefined,
             minHeight: 120,
             color: colors.foreground,
             backgroundColor: colors.surface1,
@@ -1087,24 +1152,15 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             ) : null}
           </View>
         </View>
-        <RNScrollView
-          ref={outlineScrollRef}
-          nestedScrollEnabled
-          style={{ flex: 1, minHeight: 0 }}
-          contentContainerStyle={{ gap: 4, paddingVertical: 2 }}
-          onContentSizeChange={(_, contentHeight) => {
-            if (contentHeight <= 0 || outlineScrolled.current || normalizedOutlineQuery) return;
-            outlineScrolled.current = true;
-            outlineScrollRef.current?.scrollToEnd({ animated: false });
-          }}
-        >
-          {state.hasOlder ? (
+        {(() => {
+          const loadMoreButton = state.hasOlder ? (
             <Pressable
               accessibilityRole="button"
               disabled={loadingOlder}
               onPress={() => void loadOlderBatch(false)}
               style={({ pressed }) => ({
-                marginBottom: 4,
+                marginTop: layout.compact ? 4 : 0,
+                marginBottom: layout.compact ? 0 : 4,
                 paddingVertical: 8,
                 paddingHorizontal: 10,
                 borderRadius: 8,
@@ -1119,108 +1175,131 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
                 {loadingOlder ? t("sheet.loading") : t("sheet.outlineLoadMore")}
               </Text>
             </Pressable>
-          ) : null}
-          {outlineRows.length === 0 ? (
-            <View style={{ paddingVertical: 18, alignItems: "center" }}>
-              <Text style={{ color: colors.foregroundMuted, fontSize: 12.5 }}>{t("sheet.outlineEmpty")}</Text>
-            </View>
-          ) : (
-            outlineRows.map(({ pageIndex, entry, hasSelection }, rowIdx) => {
-              const isCurrent = pageIndex === clampedPage;
-              const isFocused = Platform.OS === "web" && rowIdx === safeFocusIdx;
-              const iconName =
-                entry.source === "agent"
-                  ? "Bot"
-                  : entry.source === "system"
-                    ? "Clock"
-                    : entry.source === "assistant"
-                      ? "MessageSquare"
-                      : "User";
-              const sourceLabel =
-                entry.source === "agent"
-                  ? entry.sender
-                    ? t("sheet.agentPromptFrom", { sender: entry.sender })
-                    : t("sheet.agentPromptLabel")
-                  : entry.source === "system"
-                    ? entry.sender ?? t("sheet.systemPromptLabel")
-                    : entry.source === "assistant"
-                      ? t("sheet.outlineAssistantOnly")
-                      : t("sheet.promptLabel");
-              return (
-                <Pressable
-                  key={entry.key}
-                  nativeID={Platform.OS === "web" ? `paseo-quote-outline-${rowIdx}` : undefined}
-                  accessibilityRole="button"
-                  onPress={() => jumpToTurn(pageIndex)}
-                  style={({ pressed }) => ({
-                    paddingVertical: 7,
-                    paddingHorizontal: 9,
-                    borderRadius: 8,
-                    borderWidth: 1,
-                    borderColor: isCurrent || isFocused ? palette.accentBorder : palette.cardBorder,
-                    backgroundColor: pressed
-                      ? palette.pressBg
-                      : isCurrent
-                        ? palette.accentSoft
-                        : palette.cardBg,
-                    gap: 3,
-                  })}
-                >
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-                    <Icon
-                      name={iconName}
-                      size={11}
-                      color={isCurrent ? colors.accent : colors.foregroundMuted}
-                    />
-                    <Text
-                      numberOfLines={1}
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        color: isCurrent ? colors.accent : colors.foregroundMuted,
-                        fontSize: 11,
-                        fontWeight: "600",
-                      }}
+          ) : null;
+          const outlineListContent = (
+            <>
+              {!layout.compact ? loadMoreButton : null}
+              {outlineRows.length === 0 ? (
+                <View style={{ paddingVertical: 18, alignItems: "center" }}>
+                  <Text style={{ color: colors.foregroundMuted, fontSize: 12.5 }}>{t("sheet.outlineEmpty")}</Text>
+                </View>
+              ) : (
+                outlineRows.map(({ pageIndex, entry, hasSelection }, rowIdx) => {
+                  const isCurrent = pageIndex === clampedPage;
+                  const isFocused = Platform.OS === "web" && rowIdx === safeFocusIdx;
+                  const iconName =
+                    entry.source === "agent"
+                      ? "Bot"
+                      : entry.source === "system"
+                        ? "Clock"
+                        : entry.source === "assistant"
+                          ? "MessageSquare"
+                          : "User";
+                  const sourceLabel =
+                    entry.source === "agent"
+                      ? entry.sender
+                        ? t("sheet.agentPromptFrom", { sender: entry.sender })
+                        : t("sheet.agentPromptLabel")
+                      : entry.source === "system"
+                        ? entry.sender ?? t("sheet.systemPromptLabel")
+                        : entry.source === "assistant"
+                          ? t("sheet.outlineAssistantOnly")
+                          : t("sheet.promptLabel");
+                  return (
+                    <Pressable
+                      key={entry.key}
+                      nativeID={Platform.OS === "web" ? `paseo-quote-outline-${rowIdx}` : undefined}
+                      accessibilityRole="button"
+                      onPress={() => jumpToTurn(pageIndex)}
+                      style={({ pressed }) => ({
+                        paddingVertical: 7,
+                        paddingHorizontal: 9,
+                        borderRadius: 8,
+                        borderWidth: 1,
+                        borderColor: isCurrent || isFocused ? palette.accentBorder : palette.cardBorder,
+                        backgroundColor: pressed
+                          ? palette.pressBg
+                          : isCurrent
+                            ? palette.accentSoft
+                            : palette.cardBg,
+                        gap: 3,
+                      })}
                     >
-                      {sourceLabel}
-                      {entry.extraPrompts > 0 ? ` +${entry.extraPrompts}` : ""}
-                    </Text>
-                    {hasSelection ? (
-                      <View
-                        style={{
-                          paddingHorizontal: 5,
-                          paddingVertical: 1,
-                          borderRadius: 4,
-                          backgroundColor: palette.accentBadgeBg,
-                        }}
-                      >
-                        <Text style={{ color: colors.accent, fontSize: 10, fontWeight: "600" }}>
-                          {t("sheet.selectedBadge")}
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                        <Icon
+                          name={iconName}
+                          size={11}
+                          color={isCurrent ? colors.accent : colors.foregroundMuted}
+                        />
+                        <Text
+                          numberOfLines={1}
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            color: isCurrent ? colors.accent : colors.foregroundMuted,
+                            fontSize: 11,
+                            fontWeight: "600",
+                          }}
+                        >
+                          {sourceLabel}
+                          {entry.extraPrompts > 0 ? ` +${entry.extraPrompts}` : ""}
+                        </Text>
+                        {hasSelection ? (
+                          <View
+                            style={{
+                              paddingHorizontal: 5,
+                              paddingVertical: 1,
+                              borderRadius: 4,
+                              backgroundColor: palette.accentBadgeBg,
+                            }}
+                          >
+                            <Text style={{ color: colors.accent, fontSize: 10, fontWeight: "600" }}>
+                              {t("sheet.selectedBadge")}
+                            </Text>
+                          </View>
+                        ) : null}
+                        <Text style={{ color: colors.foregroundMuted, fontSize: 10.5 }}>
+                          {pageIndex === 0
+                            ? t("sheet.outlineLatestBadge")
+                            : t("sheet.outlineTurnBadge", { count: pageIndex })}{" "}
+                          · {formatTime(entry.timestamp)}
                         </Text>
                       </View>
-                    ) : null}
-                    <Text style={{ color: colors.foregroundMuted, fontSize: 10.5 }}>
-                      {pageIndex === 0
-                        ? t("sheet.outlineLatestBadge")
-                        : t("sheet.outlineTurnBadge", { count: pageIndex })}{" "}
-                      · {formatTime(entry.timestamp)}
-                    </Text>
-                  </View>
-                  <Text
-                    numberOfLines={2}
-                    style={{
-                      color: colors.foreground,
-                      fontSize: 12.5,
-                      lineHeight: 17,
-                    }}
-                  >
-                    {entry.preview || t("sheet.outlineAssistantOnly")}
-                  </Text>
-                </Pressable>
-              );
-            })
-          )}
-        </RNScrollView>
+                      <Text
+                        numberOfLines={2}
+                        style={{
+                          color: colors.foreground,
+                          fontSize: 12.5,
+                          lineHeight: 17,
+                        }}
+                      >
+                        {entry.preview || t("sheet.outlineAssistantOnly")}
+                      </Text>
+                    </Pressable>
+                  );
+                })
+              )}
+              {layout.compact ? loadMoreButton : null}
+            </>
+          );
+          return layout.compact ? (
+            <View style={{ gap: 4, paddingVertical: 2 }}>{outlineListContent}</View>
+          ) : (
+            <RNScrollView
+              ref={outlineScrollRef}
+              nestedScrollEnabled
+              style={{ flex: 1, minHeight: 0 }}
+              contentContainerStyle={{ gap: 4, paddingVertical: 2 }}
+              onContentSizeChange={(_, contentHeight) => {
+                if (contentHeight <= 0 || outlineScrolled.current || normalizedOutlineQuery) return;
+                outlineScrolled.current = true;
+                outlineScrollRef.current?.scrollToEnd({ animated: false });
+              }}
+            >
+              {outlineListContent}
+            </RNScrollView>
+          );
+        })()}
       </View>
     );
   }
@@ -1295,13 +1374,19 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             icon="ChevronLeft"
             label={t("sheet.older")}
             disabled={!canGoOlder || loadingOlder}
-            onPress={() => void goOlder()}
+            onPress={() => {
+              setPhraseMenuAnchor(null);
+              void goOlder();
+            }}
           />
         ) : null}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("sheet.outlineToggle")}
-          onPress={toggleOutline}
+          onPress={() => {
+            setPhraseMenuAnchor(null);
+            toggleOutline();
+          }}
           style={({ pressed }) => ({
             flex: 1,
             minWidth: 0,
@@ -1327,7 +1412,10 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
             icon="ChevronRight"
             label={t("sheet.newer")}
             disabled={clampedPage === 0}
-            onPress={() => setPage(clampedPage - 1)}
+            onPress={() => {
+              setPhraseMenuAnchor(null);
+              setPage(clampedPage - 1);
+            }}
           />
         ) : null}
       </View>
@@ -1362,13 +1450,54 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           <Icon name="Search" size={13.5} color={filterOpen ? colors.accent : colors.foregroundMuted} />
         </Pressable>
         <View style={{ flex: 1 }} />
-        <GhostButton
-          theme={theme}
-          label={allPicked ? t("sheet.clearTurn") : t("sheet.selectTurn")}
-          onPress={toggleAllVisible}
-        />
-        {count > 0 ? <GhostButton theme={theme} label={t("sheet.clear")} onPress={() => setSelected(new Set())} /> : null}
+        {layout.compact ? (
+          count > 0 ? (
+            <>
+              <GhostButton
+                theme={theme}
+                label={t("sheet.clear")}
+                onPress={() => {
+                  setPhraseMenuAnchor(null);
+                  setSelected(new Set());
+                }}
+              />
+              <SplitInsertButton
+                theme={theme}
+                label={insertLabel}
+                menuLabel={followUps.length > 0 ? t("sheet.followUpMenuTitle") : t("sheet.copyQuote")}
+                menuOpen={showPhraseMenu && phraseMenuAnchor === "top"}
+                compact
+                onInsert={() => {
+                  setPhraseMenuAnchor(null);
+                  void insert();
+                }}
+                onToggleMenu={() => setPhraseMenuAnchor((current) => (current === "top" ? null : "top"))}
+              />
+            </>
+          ) : (
+            <GhostButton theme={theme} label={t("sheet.selectTurn")} onPress={toggleAllVisible} />
+          )
+        ) : (
+          <>
+            <GhostButton
+              theme={theme}
+              label={allPicked ? t("sheet.clearTurn") : t("sheet.selectTurn")}
+              onPress={toggleAllVisible}
+            />
+            {count > 0 ? (
+              <GhostButton
+                theme={theme}
+                label={t("sheet.clear")}
+                onPress={() => {
+                  setPhraseMenuAnchor(null);
+                  setSelected(new Set());
+                }}
+              />
+            ) : null}
+          </>
+        )}
       </View>
+      {layout.compact && showPhraseMenu && phraseMenuAnchor === "top" ? inlinePhraseMenuCard : null}
       {filterOpen ? (
         <View
           style={{
@@ -1493,22 +1622,26 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   return (
     <View style={sheetStyle}>
       {header}
-      <RNScrollView
-        key={reply.key}
-        ref={scrollRef}
-        nestedScrollEnabled
-        style={{ flex: 1, minHeight: 0 }}
-        contentContainerStyle={{ paddingVertical: 6, gap: 1 }}
-        onContentSizeChange={(_, contentHeight) => {
-          if (contentHeight <= 0 || scrolledKey.current === reply.key) return;
-          scrolledKey.current = reply.key;
-          if (clampedPage === 0 && scrollToBottomOnOpen.current) {
-            scrollRef.current?.scrollToEnd({ animated: false });
-          }
-        }}
-      >
-        {bodyContent}
-      </RNScrollView>
+      {layout.compact ? (
+        <View style={{ paddingVertical: 6, gap: 1 }}>{bodyContent}</View>
+      ) : (
+        <RNScrollView
+          key={reply.key}
+          ref={scrollRef}
+          nestedScrollEnabled
+          style={{ flex: 1, minHeight: 0 }}
+          contentContainerStyle={{ paddingVertical: 6, gap: 1 }}
+          onContentSizeChange={(_, contentHeight) => {
+            if (contentHeight <= 0 || scrolledKey.current === reply.key) return;
+            scrolledKey.current = reply.key;
+            if (clampedPage === 0 && scrollToBottomOnOpen.current) {
+              scrollRef.current?.scrollToEnd({ animated: false });
+            }
+          }}
+        >
+          {bodyContent}
+        </RNScrollView>
+      )}
       {footer}
       {phraseMenuOverlay}
     </View>
@@ -2226,6 +2359,7 @@ function SplitInsertButton({
   label,
   menuLabel,
   menuOpen,
+  compact,
   disabled,
   onInsert,
   onToggleMenu,
@@ -2234,6 +2368,7 @@ function SplitInsertButton({
   label: string;
   menuLabel: string;
   menuOpen: boolean;
+  compact?: boolean;
   disabled?: boolean;
   onInsert(): void;
   onToggleMenu(): void;
@@ -2245,7 +2380,7 @@ function SplitInsertButton({
       style={{
         flexDirection: "row",
         alignItems: "stretch",
-        borderRadius: 8,
+        borderRadius: compact ? 7 : 8,
         overflow: "hidden",
         flexShrink: 0,
         backgroundColor: colors.accent,
@@ -2260,15 +2395,15 @@ function SplitInsertButton({
         style={({ pressed }) => ({
           flexDirection: "row",
           alignItems: "center",
-          paddingVertical: 6.5,
-          paddingLeft: 12,
-          paddingRight: 10,
+          paddingVertical: compact ? 5 : 6.5,
+          paddingLeft: compact ? 9 : 12,
+          paddingRight: compact ? 7 : 10,
           opacity: pressed && !disabled ? 0.8 : 1,
         })}
       >
-        <Text style={{ color: colors.accentForeground, fontSize: 12.5, fontWeight: "600" }}>{label}</Text>
+        <Text style={{ color: colors.accentForeground, fontSize: compact ? 12 : 12.5, fontWeight: "600" }}>{label}</Text>
       </Pressable>
-      <View style={{ width: 1, marginVertical: 5, backgroundColor: dividerColor }} />
+      <View style={{ width: 1, marginVertical: compact ? 4 : 5, backgroundColor: dividerColor }} />
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={menuLabel}
@@ -2278,11 +2413,11 @@ function SplitInsertButton({
         style={({ pressed }) => ({
           alignItems: "center",
           justifyContent: "center",
-          paddingHorizontal: 7,
+          paddingHorizontal: compact ? 6 : 7,
           opacity: pressed && !disabled ? 0.8 : 1,
         })}
       >
-        <Icon name={menuOpen ? "ChevronUp" : "ChevronDown"} size={13} color={colors.accentForeground} />
+        <Icon name={menuOpen ? "ChevronUp" : "ChevronDown"} size={compact ? 12 : 13} color={colors.accentForeground} />
       </Pressable>
     </View>
   );
