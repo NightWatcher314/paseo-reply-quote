@@ -1,11 +1,20 @@
 import {
+  useActionHandler,
+  useActionScope,
   useComposers,
   usePaseo,
   useSettings,
   useTranslation,
-  type PluginButtonContentProps,
 } from "@getpaseo/plugin/client";
-import { copyText, Icon, Loading, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import {
+  copyText,
+  Icon,
+  Loading,
+  ScrollView as HostScrollView,
+  Shortcut,
+  TextInput,
+  useToast,
+} from "@getpaseo/plugin/client/ui";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Platform,
@@ -38,6 +47,14 @@ import {
   type Reply,
   type ReplyMessage,
 } from "./replies";
+import {
+  QUOTE_ACTIONS,
+  QUOTE_SCOPES,
+  resolveQuoteSheetAgentId,
+  resolveSheetLayout,
+  type QuoteSheetBaseProps,
+  type QuoteSheetSurface,
+} from "./sheet-host";
 import { activeAgentIdFromDom } from "./web";
 
 // Initial open only fetches the latest full turn (wholeTurns: true extends limit: 1 to the full
@@ -49,11 +66,11 @@ const MAX_CACHED_AGENTS = 16;
 const PREVIEW_LINES = 8;
 const INDENT_STEP = 18;
 const MAX_INDENT_DEPTH = 3;
-// PluginPopoverSurface caps wide popovers at 440px (24px PluginPopoverContent + 8px MenuPage
-// vertical padding leaves 408px). Keeping the sheet at 404px prevents outer overflow scrolling.
-const DESKTOP_SHEET_MAX_HEIGHT = 404;
 
-type Theme = PluginButtonContentProps["theme"];
+const SheetScrollView = HostScrollView ?? RNScrollView;
+const NativeShortcut = Shortcut;
+
+type Theme = QuoteSheetBaseProps["theme"];
 type TimelinePage = Awaited<ReturnType<ReturnType<ReturnType<typeof usePaseo>["agents"]["ref"]>["timeline"]["refetch"]>>;
 type Cursor = NonNullable<TimelinePage["startCursor"]>;
 type Granularity = "paragraph" | "sentence";
@@ -182,12 +199,74 @@ interface SheetPalette {
   readonly cardBorder: string;
 }
 
-export function QuoteSheet(props: PluginButtonContentProps) {
+export type QuoteSheetProps = QuoteSheetBaseProps & {
+  readonly boundedCanvas?: boolean;
+  readonly nativeShortcuts?: boolean;
+  readonly surface?: QuoteSheetSurface;
+};
+
+function QuoteSheetActionBindings({
+  browseActive,
+  canToggleOutline,
+  canGoOlder,
+  canGoNewer,
+  canSelectAll,
+  canInsert,
+  onToggleOutline,
+  onPrevTurn,
+  onNextTurn,
+  onSelectAll,
+  onInsert,
+  onCopy,
+}: {
+  browseActive: boolean;
+  canToggleOutline: boolean;
+  canGoOlder: boolean;
+  canGoNewer: boolean;
+  canSelectAll: boolean;
+  canInsert: boolean;
+  onToggleOutline(): void;
+  onPrevTurn(): void;
+  onNextTurn(): void;
+  onSelectAll(): void;
+  onInsert(): void;
+  onCopy(): void;
+}) {
+  const sheetScope = useActionScope(QUOTE_SCOPES.sheet, { active: true });
+  const browseScope = useActionScope(QUOTE_SCOPES.browse, { active: browseActive });
+  useActionHandler(QUOTE_ACTIONS.toggleOutline, onToggleOutline, {
+    scope: sheetScope,
+    enabled: canToggleOutline,
+  });
+  useActionHandler(QUOTE_ACTIONS.prevTurn, onPrevTurn, {
+    scope: browseScope,
+    enabled: canGoOlder,
+  });
+  useActionHandler(QUOTE_ACTIONS.nextTurn, onNextTurn, {
+    scope: browseScope,
+    enabled: canGoNewer,
+  });
+  useActionHandler(QUOTE_ACTIONS.selectAll, onSelectAll, {
+    scope: browseScope,
+    enabled: canSelectAll,
+  });
+  useActionHandler(QUOTE_ACTIONS.insert, onInsert, {
+    scope: sheetScope,
+    enabled: canInsert,
+  });
+  useActionHandler(QUOTE_ACTIONS.copy, onCopy, {
+    scope: browseScope,
+    enabled: canInsert,
+  });
+  return null;
+}
+
+export function QuoteSheet(props: QuoteSheetProps) {
   const { t } = useTranslation(messages);
-  const agentId = props.context === "agent" ? props.agentId : activeAgentIdFromDom();
+  const agentId = resolveQuoteSheetAgentId(props, activeAgentIdFromDom);
   if (!agentId) {
     return (
-      <View style={{ width: props.layout.compact ? "100%" : 320, paddingVertical: 18, paddingHorizontal: 8, alignItems: "center" }}>
+      <View style={{ width: props.layout.compact ? "100%" : 320, paddingVertical: 18, paddingHorizontal: 14, alignItems: "center" }}>
         <Text style={{ color: props.theme.colors.foregroundMuted, fontSize: 13 }}>{t("sheet.noActiveAgent")}</Text>
       </View>
     );
@@ -195,7 +274,15 @@ export function QuoteSheet(props: PluginButtonContentProps) {
   return <QuoteSheetBody key={agentId} {...props} agentId={agentId} />;
 }
 
-function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentProps & { agentId: string }) {
+function QuoteSheetBody({
+  theme,
+  layout,
+  agentId,
+  close,
+  boundedCanvas = false,
+  nativeShortcuts = false,
+  surface = "popover",
+}: QuoteSheetProps & { agentId: string }) {
   const paseo = usePaseo();
   const [composer] = useComposers({ agentId });
   const toast = useToast();
@@ -532,7 +619,30 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
       return unitsOf(message).filter((unit) => !allowed || allowed.has(unit.paragraph));
     });
   }, [reply, stepsOpen, unitsOf, normalizedQuery, matchesFilter]);
+  const { height: windowHeight } = useWindowDimensions();
+  const { useOwnScroll, reverseOutlineOrder, showTopQuickInsert, sheetStyle } = useMemo(
+    () =>
+      resolveSheetLayout({
+        compact: layout.compact,
+        boundedCanvas,
+        surface,
+        windowHeight,
+      }),
+    [layout.compact, boundedCanvas, surface, windowHeight],
+  );
   const selectAllTargetUnits = assistantVisibleUnits.length > 0 ? assistantVisibleUnits : visibleUnits;
+  const allPicked =
+    selectAllTargetUnits.length > 0 && selectAllTargetUnits.every((unit) => selected.has(unit.key));
+  const toggleAllVisible = useCallback(() => {
+    setSelected((current) => {
+      const next = new Set(current);
+      for (const unit of selectAllTargetUnits) {
+        if (allPicked) next.delete(unit.key);
+        else next.add(unit.key);
+      }
+      return next;
+    });
+  }, [selectAllTargetUnits, allPicked]);
   const currentTurnSelectedCount = useMemo(
     () => visibleUnits.filter((unit) => selected.has(unit.key)).length,
     [visibleUnits, selected],
@@ -543,11 +653,12 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     if (!outlineOpen || !state?.replies.length) return [];
     const total = state.replies.length;
     const rows = [];
-    // Desktop keeps chronological order (oldest top, latest bottom with auto scrollToEnd).
-    // Compact mobile delegates scrolling to Paseo's outer MenuSheetScrollView, which starts at
-    // scroll top, so newest-first puts recent turns immediately under the user's thumb.
+    // When QuoteSheet owns its ScrollView (desktop and Paseo >= 0.20 raw bounded canvas),
+    // keep chronological order (oldest top, latest bottom with auto scrollToEnd).
+    // Legacy <= 0.19 compact sheets delegate scrolling to Paseo's outer sheet which starts
+    // at scroll top, so newest-first keeps recent turns immediately under the user's thumb.
     for (let step = 0; step < total; step++) {
-      const idx = layout.compact ? total - 1 - step : step;
+      const idx = reverseOutlineOrder ? total - 1 - step : step;
       const turn = state.replies[idx];
       const pageIndex = total - 1 - idx;
       const entry = buildOutlineEntry(turn);
@@ -557,7 +668,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
       rows.push({ pageIndex, entry, hasSelection });
     }
     return rows;
-  }, [outlineOpen, state, normalizedOutlineQuery, selected, layout.compact]);
+  }, [outlineOpen, state, normalizedOutlineQuery, selected, reverseOutlineOrder]);
 
   // Desktop/web keyboard navigation: O toggles outline, ↑/↓ move focus, Space toggles block, Enter inserts/jumps, Esc closes.
   useEffect(() => {
@@ -600,7 +711,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         }
         return;
       }
-      if (event.key === "o" || event.key === "O") {
+      if (!nativeShortcuts && (event.key === "o" || event.key === "O")) {
         event.preventDefault();
         event.stopPropagation();
         toggleOutline();
@@ -665,14 +776,14 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         } else {
           toggle(entry.key);
         }
-      } else if (event.key === "ArrowLeft") {
+      } else if (!nativeShortcuts && event.key === "ArrowLeft") {
         if (canGoOlder && !loadingOlder) {
           event.preventDefault();
           event.stopPropagation();
           setPhraseMenuAnchor(null);
           void goOlder();
         }
-      } else if (event.key === "ArrowRight") {
+      } else if (!nativeShortcuts && event.key === "ArrowRight") {
         if (clampedPage > 0) {
           event.preventDefault();
           event.stopPropagation();
@@ -729,6 +840,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     jumpToTurn,
     insert,
     close,
+    nativeShortcuts,
   ]);
 
   // Keep keyboard-focused block or outline row scrolled into view on web/desktop.
@@ -755,20 +867,44 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   const scrollToBottomOnOpen = useRef(true);
   const outlineScrollRef = useRef<NativeScrollView>(null);
   const outlineScrolled = useRef(false);
-  const { height: windowHeight } = useWindowDimensions();
-  const compactSheetMinHeight = Math.round(Math.min(360, Math.max(260, windowHeight * 0.36)));
   const colors = theme.colors;
   const palette = useMemo(() => deriveSheetPalette(colors), [colors]);
   const count = selectedBlocks.length;
   const otherTurnsCount = Math.max(0, count - currentTurnSelectedCount);
   const canInsert = draft !== null ? !!draft.trim() : count > 0;
-  // On compact mobile sheets, Paseo's MenuSheetSurface already wraps plugin content in a
-  // dynamic-sizing BottomSheetScrollView with enableContentPanningGesture. Keeping a single scroll
-  // owner (plain Views inside a minHeight container) avoids gesture deadlock while preventing
-  // jarring collapses when switching turns or views. Desktop popovers keep a fixed 404px box.
-  const sheetStyle = layout.compact
-    ? { position: "relative" as const, width: "100%" as const, maxWidth: "100%" as const, minHeight: compactSheetMinHeight }
-    : { position: "relative" as const, width: 388, maxWidth: "100%" as const, height: DESKTOP_SHEET_MAX_HEIGHT };
+
+  const actionBindings =
+    nativeShortcuts && typeof useActionScope === "function" && typeof useActionHandler === "function" ? (
+    <QuoteSheetActionBindings
+      browseActive={draft === null && !outlineOpen && !filterOpen && !!reply}
+      canToggleOutline={draft === null && Boolean(state?.replies.length)}
+      canGoOlder={canGoOlder && !loadingOlder}
+      canGoNewer={clampedPage > 0}
+      canSelectAll={selectAllTargetUnits.length > 0}
+      canInsert={canInsert}
+      onToggleOutline={() => {
+        setPhraseMenuAnchor(null);
+        toggleOutline();
+      }}
+      onPrevTurn={() => {
+        setPhraseMenuAnchor(null);
+        void goOlder();
+      }}
+      onNextTurn={() => {
+        setPhraseMenuAnchor(null);
+        setPage(clampedPage - 1);
+      }}
+      onSelectAll={toggleAllVisible}
+      onInsert={() => {
+        setPhraseMenuAnchor(null);
+        void insert();
+      }}
+      onCopy={() => {
+        setPhraseMenuAnchor(null);
+        void copyQuote();
+      }}
+    />
+  ) : null;
 
   const showPhraseMenu = phraseMenuAnchor !== null && canInsert;
   useEffect(() => {
@@ -805,7 +941,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           >
             {t("sheet.followUpMenuTitle")}
           </Text>
-          {layout.compact ? (
+          {!useOwnScroll ? (
             <View style={{ gap: 2 }}>
               {followUps.map((followUp) => (
                 <Pressable
@@ -837,7 +973,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
               ))}
             </View>
           ) : (
-            <RNScrollView nestedScrollEnabled style={{ maxHeight: 204 }} contentContainerStyle={{ gap: 2 }}>
+            <SheetScrollView nestedScrollEnabled style={{ maxHeight: 204 }} contentContainerStyle={{ gap: 2 }}>
               {followUps.map((followUp, index) => (
                 <Pressable
                   key={followUp.label}
@@ -873,7 +1009,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
                   </Text>
                 </Pressable>
               ))}
-            </RNScrollView>
+            </SheetScrollView>
           )}
           <View style={{ height: 1, backgroundColor: palette.guideColor, marginVertical: 4, marginHorizontal: 4 }} />
         </>
@@ -896,9 +1032,10 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         })}
       >
         <Icon name="Copy" size={13} color={colors.foregroundMuted} />
-        <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12.5, fontWeight: "500" }}>
+        <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: 12.5, fontWeight: "500" }}>
           {t("sheet.copyQuote")}
         </Text>
+        {nativeShortcuts && NativeShortcut ? <NativeShortcut action={QUOTE_ACTIONS.copy} /> : null}
       </Pressable>
     </>
   );
@@ -1022,8 +1159,8 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
         <View
           style={{
             position: "absolute",
-            right: 0,
-            bottom: 42,
+            right: boundedCanvas ? 12 : 0,
+            bottom: boundedCanvas ? 52 : 42,
             width: 248,
             maxWidth: "88%",
             zIndex: 30,
@@ -1062,6 +1199,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   if (draft !== null) {
     return (
       <View style={[sheetStyle, { gap: 10 }]}>
+        {actionBindings}
         <TextInput
           value={draft}
           onChangeText={setDraft}
@@ -1069,8 +1207,8 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           autoFocus
           textAlignVertical="top"
           style={{
-            flex: layout.compact ? undefined : 1,
-            height: layout.compact ? 220 : undefined,
+            flex: useOwnScroll ? 1 : undefined,
+            height: useOwnScroll ? undefined : 220,
             minHeight: 120,
             color: colors.foreground,
             backgroundColor: colors.surface1,
@@ -1100,6 +1238,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
     const safeFocusIdx = outlineRows.length > 0 ? Math.min(outlineFocusIdx, outlineRows.length - 1) : -1;
     return (
       <View style={[sheetStyle, { gap: 8 }]}>
+        {actionBindings}
         <View style={{ flexShrink: 0, borderBottomWidth: 1, borderBottomColor: colors.border, paddingBottom: 7, gap: 6 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 24 }}>
             <Icon name="List" size={14} color={colors.accent} />
@@ -1159,8 +1298,8 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
               disabled={loadingOlder}
               onPress={() => void loadOlderBatch(false)}
               style={({ pressed }) => ({
-                marginTop: layout.compact ? 4 : 0,
-                marginBottom: layout.compact ? 0 : 4,
+                marginTop: reverseOutlineOrder ? 4 : 0,
+                marginBottom: reverseOutlineOrder ? 0 : 4,
                 paddingVertical: 8,
                 paddingHorizontal: 10,
                 borderRadius: 8,
@@ -1178,7 +1317,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           ) : null;
           const outlineListContent = (
             <>
-              {!layout.compact ? loadMoreButton : null}
+              {!reverseOutlineOrder ? loadMoreButton : null}
               {outlineRows.length === 0 ? (
                 <View style={{ paddingVertical: 18, alignItems: "center" }}>
                   <Text style={{ color: colors.foregroundMuted, fontSize: 12.5 }}>{t("sheet.outlineEmpty")}</Text>
@@ -1279,13 +1418,13 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
                   );
                 })
               )}
-              {layout.compact ? loadMoreButton : null}
+              {reverseOutlineOrder ? loadMoreButton : null}
             </>
           );
-          return layout.compact ? (
+          return !useOwnScroll ? (
             <View style={{ gap: 4, paddingVertical: 2 }}>{outlineListContent}</View>
           ) : (
-            <RNScrollView
+            <SheetScrollView
               ref={outlineScrollRef}
               nestedScrollEnabled
               style={{ flex: 1, minHeight: 0 }}
@@ -1297,7 +1436,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
               }}
             >
               {outlineListContent}
-            </RNScrollView>
+            </SheetScrollView>
           );
         })()}
       </View>
@@ -1305,18 +1444,6 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
   }
 
   if (!reply) return null;
-  const allPicked = selectAllTargetUnits.length > 0 && selectAllTargetUnits.every((unit) => selected.has(unit.key));
-
-  const toggleAllVisible = () => {
-    setSelected((current) => {
-      const next = new Set(current);
-      for (const unit of selectAllTargetUnits) {
-        if (allPicked) next.delete(unit.key);
-        else next.add(unit.key);
-      }
-      return next;
-    });
-  };
 
   const renderMessage = (message: ReplyMessage) =>
     getEntries(message)
@@ -1403,6 +1530,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12.5, fontWeight: "600", flexShrink: 1 }}>
             {clampedPage === 0 ? t("sheet.latest") : t("sheet.turnsBack", { count: clampedPage })} · {formatTime(reply.timestamp)}
           </Text>
+          {nativeShortcuts && NativeShortcut ? <NativeShortcut action={QUOTE_ACTIONS.toggleOutline} /> : null}
           <Icon name="ChevronDown" size={12} color={colors.foregroundMuted} />
         </Pressable>
         {hasMultipleTurns ? (
@@ -1450,7 +1578,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           <Icon name="Search" size={13.5} color={filterOpen ? colors.accent : colors.foregroundMuted} />
         </Pressable>
         <View style={{ flex: 1 }} />
-        {layout.compact ? (
+        {showTopQuickInsert ? (
           count > 0 ? (
             <>
               <GhostButton
@@ -1621,11 +1749,12 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
 
   return (
     <View style={sheetStyle}>
+      {actionBindings}
       {header}
-      {layout.compact ? (
+      {!useOwnScroll ? (
         <View style={{ paddingVertical: 6, gap: 1 }}>{bodyContent}</View>
       ) : (
-        <RNScrollView
+        <SheetScrollView
           key={reply.key}
           ref={scrollRef}
           nestedScrollEnabled
@@ -1640,7 +1769,7 @@ function QuoteSheetBody({ theme, layout, agentId, close }: PluginButtonContentPr
           }}
         >
           {bodyContent}
-        </RNScrollView>
+        </SheetScrollView>
       )}
       {footer}
       {phraseMenuOverlay}

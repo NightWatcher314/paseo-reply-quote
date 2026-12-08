@@ -6,6 +6,15 @@ export const messages = defineTranslations({
   resources: {
     en: {
       pill: { title: "Quote a reply", label: "Quote" },
+      actions: {
+        openSheet: "Open quote sheet",
+        toggleOutline: "Toggle turn outline",
+        prevTurn: "Previous turn",
+        nextTurn: "Next turn",
+        selectAll: "Select all in turn",
+        insert: "Insert selected quote",
+        copy: "Copy selected quote",
+      },
       bar: {
         quote: "Quote",
         copy: "Copy",
@@ -148,6 +157,15 @@ export const messages = defineTranslations({
     },
     "zh-CN": {
       pill: { title: "引用回复", label: "引用" },
+      actions: {
+        openSheet: "打开引用弹层",
+        toggleOutline: "切换轮次大纲",
+        prevTurn: "上一轮回复",
+        nextTurn: "下一轮回复",
+        selectAll: "全选本轮内容",
+        insert: "插入已选引用",
+        copy: "复制已选引用",
+      },
       bar: {
         quote: "引用",
         copy: "复制",

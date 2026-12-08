@@ -1,11 +1,28 @@
 import { settingsRpc } from "@getpaseo/plugin";
-import type { PluginButtonRegistration, PluginClientContext, PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { copyText } from "@getpaseo/plugin/client/ui";
+import {
+  useTranslation,
+  type PluginButtonContentProps,
+  type PluginButtonRegistration,
+  type PluginClientContext,
+  type PluginComposerPillItemProps,
+  type PluginComposerPillPopoverProps,
+  type PluginSurfaceProps,
+} from "@getpaseo/plugin/client";
+import { ComposerPill, copyText, Icon, Modal } from "@getpaseo/plugin/client/ui";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { Platform } from "react-native";
 import { defaultFollowUps, messages } from "./client/i18n";
 import { insertQuote } from "./client/insert";
 import { QuoteSheet } from "./client/quote-sheet";
 import { FollowUpSettings, type AppliedSettings } from "./client/settings-screen";
+import {
+  createSheetModalStore,
+  detectHostCapabilities,
+  QUOTE_ACTIONS,
+  QUOTE_DEFAULT_KEYBINDINGS,
+  type HostCapabilities,
+  type SheetModalStore,
+} from "./client/sheet-host";
 import { installSelectionQuote } from "./client/web";
 import {
   DEFAULT_SHORTCUTS,
@@ -24,21 +41,61 @@ interface AgentLike {
   archivedAt?: string | null;
 }
 
+interface DesktopEntryStore {
+  subscribe(listener: () => void): () => void;
+  get(): DesktopEntry;
+  set(next: DesktopEntry): void;
+}
+
+function createDesktopEntryStore(initial: DesktopEntry): DesktopEntryStore {
+  let value = initial;
+  const listeners = new Set<() => void>();
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    get() {
+      return value;
+    },
+    set(next) {
+      if (next === value) return;
+      value = next;
+      for (const listener of [...listeners]) listener();
+    },
+  };
+}
+
+let nextPillHostInstanceId = 1;
+
 export default function contribute(client: PluginClientContext) {
+  const caps = detectHostCapabilities(client);
+  const useDeclarativePill = caps.declarativePill && Boolean(ComposerPill);
+  const modalStore = createSheetModalStore();
+  const desktopEntryStore = createDesktopEntryStore("none");
+
   let stopped = false;
   let currentDesktopEntry: DesktopEntry = "none";
-  let removeDesktopEntry: (() => void) | null = null;
+  let removeHeaderButtons: (() => void) | null = null;
+  let removeLegacyDesktopPills: (() => void) | null = null;
   let applyWebSettings: ((applied: AppliedSettings) => void) | null = null;
 
   const setDesktopEntry = (entry: DesktopEntry) => {
     if (stopped || entry === currentDesktopEntry) return;
-    removeDesktopEntry?.();
-    removeDesktopEntry = null;
     currentDesktopEntry = entry;
-    if (entry === "pill") {
-      removeDesktopEntry = contributePills(client);
-    } else if (entry === "header") {
-      removeDesktopEntry = contributeHeaderButtons(client);
+    desktopEntryStore.set(entry);
+
+    removeHeaderButtons?.();
+    removeHeaderButtons = null;
+    removeLegacyDesktopPills?.();
+    removeLegacyDesktopPills = null;
+
+    if (entry === "header") {
+      removeHeaderButtons = contributeHeaderButtons(client, caps);
+    } else if (entry === "pill" && !useDeclarativePill) {
+      removeLegacyDesktopPills = contributeLegacyPills(client, caps);
     }
   };
 
@@ -61,6 +118,13 @@ export default function contribute(client: PluginClientContext) {
     icon: "TextQuote",
     Component: SettingsScreen,
   });
+
+  const removeNativeActions = caps.nativeActions ? contributeNativeActions(client, modalStore) : () => {};
+
+  const removeDeclarativePill = useDeclarativePill
+    ? contributeDeclarativePill(client, caps, desktopEntryStore, modalStore)
+    : () => {};
+
   // Web and desktop quote from a bar that pops up over selected chat text, and can optionally
   // enable a header button or composer pill from settings. Phones and tablets always use the pill.
   const removeQuoting =
@@ -68,15 +132,189 @@ export default function contribute(client: PluginClientContext) {
       ? contributeSelectionBar(client, setDesktopEntry, (fn) => {
           applyWebSettings = fn;
         })
-      : contributePills(client);
+      : useDeclarativePill
+        ? () => {}
+        : contributeLegacyPills(client, caps);
+
   return () => {
     stopped = true;
     applyWebSettings = null;
-    removeDesktopEntry?.();
-    removeDesktopEntry = null;
+    removeHeaderButtons?.();
+    removeHeaderButtons = null;
+    removeLegacyDesktopPills?.();
+    removeLegacyDesktopPills = null;
     removeQuoting();
+    removeDeclarativePill();
+    removeNativeActions();
     removeSettings();
   };
+}
+
+function contributeNativeActions(client: PluginClientContext, modalStore: SheetModalStore): () => void {
+  const cleanups: Array<() => void> = [];
+
+  cleanups.push(
+    client.addAction({
+      id: QUOTE_ACTIONS.openSheet,
+      title: messages.message("actions.openSheet"),
+      icon: "TextQuote",
+      context: "agent",
+      run({ agent }) {
+        modalStore.toggle(agent.id);
+      },
+    }),
+    client.addAction({
+      id: QUOTE_ACTIONS.toggleOutline,
+      title: messages.message("actions.toggleOutline"),
+      context: "global",
+    }),
+    client.addAction({
+      id: QUOTE_ACTIONS.prevTurn,
+      title: messages.message("actions.prevTurn"),
+      context: "global",
+    }),
+    client.addAction({
+      id: QUOTE_ACTIONS.nextTurn,
+      title: messages.message("actions.nextTurn"),
+      context: "global",
+    }),
+    client.addAction({
+      id: QUOTE_ACTIONS.selectAll,
+      title: messages.message("actions.selectAll"),
+      context: "global",
+    }),
+    client.addAction({
+      id: QUOTE_ACTIONS.insert,
+      title: messages.message("actions.insert"),
+      context: "global",
+    }),
+    client.addAction({
+      id: QUOTE_ACTIONS.copy,
+      title: messages.message("actions.copy"),
+      context: "global",
+    }),
+  );
+
+  for (const binding of QUOTE_DEFAULT_KEYBINDINGS) {
+    cleanups.push(
+      client.addKeybinding({
+        action: binding.action,
+        combo: binding.combo,
+        ...("when" in binding ? { when: binding.when } : {}),
+      }),
+    );
+  }
+
+  cleanups.push(
+    client.addCommandCenterItem({
+      id: "open-quote-sheet",
+      action: QUOTE_ACTIONS.openSheet,
+      keywords: ["quote", "reply", "cite", "引用", "回复"],
+    }),
+  );
+
+  return () => {
+    for (const cleanup of cleanups.reverse()) cleanup();
+  };
+}
+
+function contributeDeclarativePill(
+  client: PluginClientContext,
+  caps: HostCapabilities,
+  desktopEntryStore: DesktopEntryStore,
+  modalStore: SheetModalStore,
+): () => void {
+  const PopoverContent = (props: PluginComposerPillPopoverProps) => (
+    <QuoteSheet
+      {...props}
+      boundedCanvas={caps.rawPopoverCanvas}
+      nativeShortcuts={caps.nativeActions}
+      surface="popover"
+    />
+  );
+
+  function ReplyQuotePillItem(props: PluginComposerPillItemProps) {
+    const { workspaceId, agentId, theme, host, layout, openPopover, openScreen } = props;
+    const { t } = useTranslation(messages);
+    const desktopEntry = useSyncExternalStore(
+      desktopEntryStore.subscribe,
+      desktopEntryStore.get,
+      desktopEntryStore.get,
+    );
+    const instanceIdRef = useRef<number>(0);
+    if (instanceIdRef.current === 0) {
+      instanceIdRef.current = nextPillHostInstanceId++;
+    }
+    const instanceId = instanceIdRef.current;
+
+    useEffect(() => {
+      if (!agentId) return;
+      modalStore.claimHost(agentId, instanceId);
+      return () => {
+        modalStore.releaseHost(agentId, instanceId);
+      };
+    }, [agentId, instanceId]);
+
+    const modalOpen = useSyncExternalStore(
+      modalStore.subscribe,
+      () => Boolean(agentId && modalStore.isModalHost(agentId, instanceId)),
+      () => false,
+    );
+
+    if (!workspaceId || !agentId) return null;
+
+    const showPill = Platform.OS !== "web" || desktopEntry === "pill";
+    if (!showPill && !modalOpen) return null;
+
+    const pill = showPill ? (
+      <ComposerPill
+        icon="TextQuote"
+        label={t("pill.label")}
+        title={t("pill.title")}
+        onPress={() => openPopover(PopoverContent)}
+      />
+    ) : null;
+
+    const modal =
+      modalOpen && Modal ? (
+        <Modal
+          title={t("pill.title")}
+          icon={<Icon name="TextQuote" size={16} color={theme.colors.accent} />}
+          open
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) modalStore.close(agentId);
+          }}
+        >
+          <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
+            <QuoteSheet
+              theme={theme}
+              host={host}
+              layout={layout}
+              workspaceId={workspaceId}
+              agentId={agentId}
+              openScreen={openScreen}
+              close={() => modalStore.close(agentId)}
+              boundedCanvas
+              nativeShortcuts={caps.nativeActions}
+              surface="modal"
+            />
+          </Modal.Content>
+        </Modal>
+      ) : null;
+
+    return (
+      <>
+        {pill}
+        {modal}
+      </>
+    );
+  }
+
+  return client.addComposerPillItem({
+    id: "reply-quote",
+    title: messages.message("pill.title"),
+    Component: ReplyQuotePillItem,
+  });
 }
 
 function contributeSelectionBar(
@@ -132,44 +370,58 @@ function contributeSelectionBar(
   });
 }
 
-function contributeHeaderButtons(client: PluginClientContext) {
-  // One icon-only header button per workspace that has at least one live agent.
+function contributeHeaderButtons(client: PluginClientContext, caps: HostCapabilities) {
   const buttons = new Map<string, PluginButtonRegistration>();
   const agentWorkspaces = new Map<string, string>();
   const lifetime = new AbortController();
   let stopped = false;
 
-  const syncWorkspaces = () => {
-    if (stopped) return;
-    const needed = new Set(agentWorkspaces.values());
-    for (const [workspaceId, reg] of [...buttons.entries()]) {
-      if (!needed.has(workspaceId)) {
-        reg.remove();
-        buttons.delete(workspaceId);
-      }
-    }
-    for (const workspaceId of needed) {
-      if (buttons.has(workspaceId)) continue;
-      const reg = client.addHeaderButton({
+  const HeaderPopover = (props: PluginButtonContentProps) => (
+    <QuoteSheet
+      {...props}
+      boundedCanvas={caps.rawPopoverCanvas}
+      nativeShortcuts={caps.nativeActions}
+      surface="popover"
+    />
+  );
+
+  const ensureWorkspace = (workspaceId: string) => {
+    if (stopped || buttons.has(workspaceId)) return;
+    buttons.set(
+      workspaceId,
+      client.addHeaderButton({
         id: "reply-quote",
         workspaceId,
         button: {
           title: messages.message("pill.title"),
           icon: "TextQuote",
-          behavior: { kind: "popover", Content: QuoteSheet },
+          behavior: { kind: "popover", Content: HeaderPopover },
         },
-      });
-      buttons.set(workspaceId, reg);
+      }),
+    );
+  };
+
+  const pruneWorkspaces = () => {
+    const active = new Set(agentWorkspaces.values());
+    for (const [workspaceId, reg] of [...buttons.entries()]) {
+      if (!active.has(workspaceId)) {
+        reg.remove();
+        buttons.delete(workspaceId);
+      }
     }
   };
 
-  const upsertAgent = (agent: AgentLike) => {
+  const track = (agent: AgentLike) => {
+    if (stopped) return;
     if (!agent.workspaceId || agent.archivedAt) {
-      agentWorkspaces.delete(agent.id);
-    } else {
-      agentWorkspaces.set(agent.id, agent.workspaceId);
+      if (agentWorkspaces.delete(agent.id)) pruneWorkspaces();
+      return;
     }
-    syncWorkspaces();
+    const prev = agentWorkspaces.get(agent.id);
+    if (prev === agent.workspaceId) return;
+    agentWorkspaces.set(agent.id, agent.workspaceId);
+    ensureWorkspace(agent.workspaceId);
+    if (prev) pruneWorkspaces();
   };
 
   void client.paseo.agents
@@ -179,25 +431,27 @@ function contributeHeaderButtons(client: PluginClientContext) {
         snapshot: ({ entries }) => {
           agentWorkspaces.clear();
           for (const { agent } of entries) {
-            if (agent.workspaceId && !agent.archivedAt) agentWorkspaces.set(agent.id, agent.workspaceId);
+            if (agent.workspaceId && !agent.archivedAt) {
+              agentWorkspaces.set(agent.id, agent.workspaceId);
+              ensureWorkspace(agent.workspaceId);
+            }
           }
-          syncWorkspaces();
+          pruneWorkspaces();
         },
         update: (message) => {
           if (message.type !== "agent_update") return;
           const update = message.payload;
           if (update.kind === "remove") {
-            agentWorkspaces.delete(update.agentId);
-            syncWorkspaces();
+            if (agentWorkspaces.delete(update.agentId)) pruneWorkspaces();
           } else {
-            upsertAgent(update.agent);
+            track(update.agent);
           }
         },
       });
       return undefined;
     })
     .catch((error: unknown) => {
-      if (!stopped) console.error("[reply-quote] header button agent observation failed", error);
+      if (!stopped) console.error("[reply-quote] header button observation failed", error);
     });
 
   return () => {
@@ -209,11 +463,20 @@ function contributeHeaderButtons(client: PluginClientContext) {
   };
 }
 
-function contributePills(client: PluginClientContext) {
-  // One pill per agent, keyed by agent id, remembering the workspace it was registered in.
+function contributeLegacyPills(client: PluginClientContext, caps: HostCapabilities) {
+  // Fallback for Paseo <= 0.19 hosts without declarative `addComposerPillItem`.
   const pills = new Map<string, { workspaceId: string; pill: PluginButtonRegistration }>();
   const lifetime = new AbortController();
   let stopped = false;
+
+  const LegacyPopover = (props: PluginButtonContentProps) => (
+    <QuoteSheet
+      {...props}
+      boundedCanvas={caps.rawPopoverCanvas}
+      nativeShortcuts={caps.nativeActions}
+      surface="popover"
+    />
+  );
 
   const remove = (agentId: string) => {
     pills.get(agentId)?.pill.remove();
@@ -237,7 +500,7 @@ function contributePills(client: PluginClientContext) {
         title: messages.message("pill.title"),
         icon: "TextQuote",
         label: messages.message("pill.label"),
-        behavior: { kind: "popover", Content: QuoteSheet },
+        behavior: { kind: "popover", Content: LegacyPopover },
       },
     });
     pills.set(agent.id, { workspaceId: agent.workspaceId, pill });
