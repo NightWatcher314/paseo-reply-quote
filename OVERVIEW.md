@@ -34,3 +34,13 @@ Settings are saved on the host, so every device connected to that host uses the 
 The plugin reads agent timelines through the Paseo app's own connection to your host, and saves its settings on that host. It makes no other network requests and runs no commands. The quote stays in the composer until you send it. When you send, it goes to the agent's provider like any other message. Copy writes to the system clipboard.
 
 Requires Paseo 0.18.2 or later. The interface is in English and Simplified Chinese and follows the app's language.
+
+## More Paseo plugins
+
+Companion plugins from the same author that pair well with Reply Quote:
+
+- **[Tree Sidebar](https://github.com/NightWatcher314/paseo-tree-sidebar)** — Agent tree sidebar that nests sub-agents, background tasks, and linked git worktrees under their parent session, with inline search, filtering, pins, and folding.
+- **[Custom Title](https://github.com/NightWatcher314/paseo-custom-title)** — Customize global workspace title prompts across all workspaces (including non-Git directories), reusing Paseo's Metadata Generation model.
+- **[Live Browser](https://github.com/NightWatcher314/paseo-live-browser)** — Shared live Chromium browser on the daemon host that agents drive while you watch and take over from desktop or phone.
+- **[Usage Bridge](https://github.com/NightWatcher314/paseo-usage-bridge)** — Bridge any executable script into Paseo Usage to track quotas, rolling windows, and balances from relays or custom APIs.
+- **[Paseo Loader](https://github.com/NightWatcher314/paseo-loader)** — Replace Paseo's working dot loader with a spinning symbol, cycling status words, and pulsing dots.
