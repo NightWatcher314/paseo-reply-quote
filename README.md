@@ -131,6 +131,8 @@ paseo plugin reload paseo-reply-quote
 
 `client/web.ts` implements the DOM floating selection bar for desktop and web. All other UI is React Native and runs across desktop, web, iOS, and Android.
 
+See [docs/overview.md](docs/overview.md) for the plugin's parts, main flows, settings storage, and release process.
+
 ---
 
 ## 中文
