@@ -59,7 +59,7 @@ Highlight any text inside an agent's reply to reveal a theme-matched floating se
 
 ![Quote with a phrase](assets/desktop-inserted.png)
 
-Shortcuts are active only while the bar is visible and no editable field has focus, and can be customized or disabled in settings. Selecting inside a code block preserves the fenced code block (with language tag), and inline code spans keep their backticks. With split panes or multiple tabs, the quote always routes to the composer of the chat where you made the selection, and the bar wraps cleanly in narrow panes.
+Shortcuts are active only while the bar is visible and no editable field has focus, and can be customized or disabled in settings. Selecting inside a code block preserves the fenced code block (with language tag), and inline code spans keep their backticks. Each completed reply also adds a **Quote reply** icon button beside Copy and Fork in its footer row to quote the whole reply into the composer (preferring raw Markdown from the timeline with DOM serialization as fallback; toggleable in settings). With split panes or multiple tabs, the quote always routes to the composer of the chat where you made the selection, and the bar wraps cleanly in narrow panes.
 
 To also open the quote sheet on desktop and web, choose **Header icon button** or **Composer pill** under **Settings → Plugins → Reply Quote → Desktop & shortcuts**. On desktop it opens as a fixed-height popover scrolled to the bottom of the latest reply, with keyboard navigation (<kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Space</kbd>, <kbd>Enter</kbd>, <kbd>Esc</kbd>).
 
@@ -82,7 +82,7 @@ Mobile operating systems do not let apps extend the native text selection menu, 
 Open **Settings → Plugins → Reply Quote** for two focused tabs:
 
 - **Follow-up phrases**: Interactive phrase studio with live floating-bar & composer preview, up/down reordering (<kbd>1</kbd>–<kbd>9</kbd>), inline expand-to-edit cards, and one-tap starter templates (up to 9 phrases).
-- **Desktop & shortcuts**: Choose desktop quote sheet entry (**Selection bar only**, **Header icon button**, or **Composer pill**), toggle keyboard shortcuts, and customize the **Quote** key (default <kbd>Q</kbd>), optional **Copy** key, and <kbd>1</kbd>–<kbd>9</kbd> phrase keys with live keycap preview.
+- **Desktop & shortcuts**: Choose desktop quote sheet entry (**Selection bar only**, **Header icon button**, or **Composer pill**), toggle the per-turn **Quote reply** footer button (on by default), toggle keyboard shortcuts, and customize the **Quote** key (default <kbd>Q</kbd>), optional **Copy** key, and <kbd>1</kbd>–<kbd>9</kbd> phrase keys with live keycap preview.
 
 Settings are stored on the Paseo host and shared automatically across all connected devices.
 
@@ -142,9 +142,9 @@ See [docs/overview.md](docs/overview.md) for the plugin's parts, main flows, set
 ### 核心特性与规格
 
 - **插件 ID**：`paseo-reply-quote`（要求 Paseo `>= 0.18.2`，零运行时依赖）
-- **桌面端和网页端**：在回复里划词选中文字，上方弹出自动适配明暗主题的悬浮工具条——支持「引用」（默认 <kbd>Q</kbd>，可自定义）、「复制」（可设快捷键）和最多 9 条自定义追问短语（<kbd>1</kbd>–<kbd>9</kbd> 可开关）。划选代码块或行内代码时自动保留代码围栏与反引号，窄分屏下工具条自动折行；分屏或多标签页下精准插入当前对话的输入框；桌面端引用弹层入口支持「仅划词 / 顶栏图标按钮 / 输入框上方胶囊」三选一，并支持键盘导航（<kbd>↑</kbd>/<kbd>↓</kbd>、<kbd>Space</kbd>、<kbd>Enter</kbd>）。
+- **桌面端和网页端**：在回复里划词选中文字，上方弹出自动适配明暗主题的悬浮工具条——支持「引用」（默认 <kbd>Q</kbd>，可自定义）、「复制」（可设快捷键）和最多 9 条自定义追问短语（<kbd>1</kbd>–<kbd>9</kbd> 可开关）。每条已完成回复的底部操作栏（Copy 与 Fork 之间）还提供「引用整条回复」图标按钮，一键引用整条回复（优先从时间线还原原始 Markdown，失败时回退到 DOM 序列化，默认开启、可在设置中开关）。划选代码块或行内代码时自动保留代码围栏与反引号，窄分屏下工具条自动折行；分屏或多标签页下精准插入当前对话的输入框；桌面端引用弹层入口支持「仅划词 / 顶栏图标按钮 / 输入框上方胶囊」三选一，并支持键盘导航（<kbd>↑</kbd>/<kbd>↓</kbd>、<kbd>Space</kbd>、<kbd>Enter</kbd>）。
 - **iOS 和 Android**：针对手机无法扩展系统选区菜单的限制，在输入框上方提供「引用」胶囊。点开是以紧凑 Markdown 文档流呈现的选段弹层，保留标题、引用块、带语言标签的代码块、行内样式与嵌套列表缩进；长代码块（4 行以上）支持切换「按行选」精准摘取局部代码并自动补齐围栏；支持「按段」、行内高亮「按句」与关键词筛选；底部提供单行可横滑短语条与统一的「编辑 / 插入 (N)」操作栏，支持「‹ 更早」跨轮次累积勾选。
-- **分 Tab 设置面板与多端同步**：在「设置 → 插件 → Reply Quote」中分为「追问短语」与「桌面端与快捷键」两个 Tab，支持实时悬浮条与输入框效果预览、上下调序、一键快捷模板、桌面入口三选一与快捷键自定义；配置保存在 Paseo 主机上，所有设备共用。插件不发起外部网络请求，也不运行任何命令，界面跟随 App 语言支持英文和简体中文。
+- **分 Tab 设置面板与多端同步**：在「设置 → 插件 → Reply Quote」中分为「追问短语」与「桌面端与快捷键」两个 Tab，支持实时悬浮条与输入框效果预览、上下调序、一键快捷模板、桌面入口三选一、每轮底部引用按钮开关与快捷键自定义；配置保存在 Paseo 主机上，所有设备共用。插件不发起外部网络请求，也不运行任何命令，界面跟随 App 语言支持英文和简体中文。
 
 ### 安装
 

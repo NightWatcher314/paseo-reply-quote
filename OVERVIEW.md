@@ -8,7 +8,7 @@ Select text in an agent's reply. A small bar matching Paseo's light or dark them
 - **Copy** copies the selection.
 - Your **phrases** (or press <kbd>1</kbd>–<kbd>9</kbd>) insert the quote followed by a line of your own, such as "Can you expand on this?". You can edit it before sending.
 
-The keys work only while the bar is showing and nothing editable has focus, so typing is never affected, and every shortcut can be customized or turned off in settings. Selecting inside code blocks preserves fenced code (with language tags) and inline code keeps its backticks, while the floating bar wraps cleanly in narrow panes. When a chat is split or several tabs are open, the quote goes to the composer of the chat you selected from. You can also choose **Header icon button** or **Composer pill** in settings to open the quote sheet on desktop and web too (with <kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Space</kbd>, <kbd>Enter</kbd> keyboard navigation).
+The keys work only while the bar is showing and nothing editable has focus, so typing is never affected, and every shortcut can be customized or turned off in settings. Selecting inside code blocks preserves fenced code (with language tags) and inline code keeps its backticks, while the floating bar wraps cleanly in narrow panes. Each completed reply also includes a **Quote reply** icon button beside Copy and Fork in its footer row to quote the full reply into the composer (preferring the original Markdown from the timeline, falling back to DOM serialization; toggleable in settings). When a chat is split or several tabs are open, the quote goes to the composer of the chat you selected from. You can also choose **Header icon button** or **Composer pill** in settings to open the quote sheet on desktop and web too (with <kbd>↑</kbd>/<kbd>↓</kbd>, <kbd>Space</kbd>, <kbd>Enter</kbd> keyboard navigation).
 
 ## On iOS and Android
 
@@ -25,7 +25,7 @@ Phones cannot extend the system text selection menu, so the plugin adds a **Quot
 Manage plugin settings in **Settings → Plugins → Reply Quote** across two tabs:
 
 - **Follow-up phrases**: An interactive phrase studio with live selection-bar & composer preview, up/down reordering for shortcuts <kbd>1</kbd>–<kbd>9</kbd>, inline expand-to-edit cards, and one-tap starter templates (up to 9 phrases).
-- **Desktop & shortcuts**: Pick the desktop quote sheet entry (**Selection bar only**, **Header icon button**, or **Composer pill**), toggle shortcuts on or off, and customize the Quote key, optional Copy key, and <kbd>1</kbd>–<kbd>9</kbd> phrase keys.
+- **Desktop & shortcuts**: Pick the desktop quote sheet entry (**Selection bar only**, **Header icon button**, or **Composer pill**), toggle the per-turn **Quote reply** footer button (on by default), toggle shortcuts on or off, and customize the Quote key, optional Copy key, and <kbd>1</kbd>–<kbd>9</kbd> phrase keys.
 
 Settings are saved on the host, so every device connected to that host uses the same configuration.
 

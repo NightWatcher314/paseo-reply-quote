@@ -2,7 +2,7 @@
   "name": "paseo-reply-quote",
   "private": true,
   "type": "module",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Quote any part of an agent's reply into the composer, on desktop, web, iOS and Android.",
   "license": "MIT",
   "files": [

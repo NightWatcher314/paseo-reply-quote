@@ -4,7 +4,7 @@ This document describes what the plugin consists of and how its parts connect. U
 
 ## What it is
 
-Reply Quote (`paseo-reply-quote`) is a [Paseo](https://paseo.sh) plugin for people who chat with agents in the Paseo app. It inserts an excerpt of an agent reply into that chat's composer as a Markdown blockquote, optionally followed by a saved follow-up phrase. It has two entry surfaces:
+Reply Quote (`paseo-reply-quote`) is a [Paseo](https://paseo.sh) plugin for people who chat with agents in the Paseo app. It inserts an excerpt of an agent reply into that chat's composer as a Markdown blockquote, optionally followed by a saved follow-up phrase. It has three entry surfaces:
 
 - a floating selection bar over highlighted chat text (web and desktop only);
 - a per-turn Quote icon button beside Copy and Fork in each completed reply's footer row (web and desktop only, on by default, toggleable in settings);
