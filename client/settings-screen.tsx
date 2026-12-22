@@ -9,7 +9,7 @@ import {
   TextInput,
   useToast,
 } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   DEFAULT_SHORTCUTS,
@@ -23,6 +23,7 @@ import {
   type ShortcutsConfig,
 } from "../shared/settings";
 import { defaultFollowUps, messages, phraseTemplates } from "./i18n";
+import { deriveFontScale, type FontScale } from "./sheet-host";
 
 export interface AppliedSettings {
   readonly followUps: readonly FollowUp[];
@@ -49,6 +50,7 @@ type Colors = PluginSurfaceProps["theme"]["colors"];
 /** Settings → Plugins → Reply Quote: tabbed phrase studio + desktop entry & shortcut controls. */
 export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsProps) {
   const { t } = useTranslation(messages);
+  const fs = useMemo(() => deriveFontScale(theme.fontSize), [theme.fontSize]);
   const toast = useToast();
   const settings = useSettings(quoteSettings);
   const [tab, setTab] = useState<SettingsTab>("phrases");
@@ -254,6 +256,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
     >
       <PreviewBarPill
         colors={colors}
+        fs={fs}
         accentTint={accentTint}
         accentBorder={accentBorder}
         label={t("bar.quote")}
@@ -263,6 +266,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
       />
       <PreviewBarPill
         colors={colors}
+        fs={fs}
         accentTint={accentTint}
         accentBorder={accentBorder}
         label={t("bar.copy")}
@@ -277,6 +281,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
         <PreviewBarPill
           key={`preview-${index}`}
           colors={colors}
+          fs={fs}
           accentTint={accentTint}
           accentBorder={accentBorder}
           label={followUp.label.trim() || t("settings.untitled")}
@@ -309,6 +314,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
       >
         <TabButton
           colors={colors}
+          fs={fs}
           icon="MessageSquareQuote"
           label={t("settings.tabPhrases")}
           badge={`${draft.followUps.length}/${MAX_FOLLOW_UPS}`}
@@ -317,6 +323,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
         />
         <TabButton
           colors={colors}
+          fs={fs}
           icon="Keyboard"
           label={t("settings.tabDesktop")}
           active={tab === "desktop"}
@@ -351,7 +358,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                   borderLeftColor: colors.accent,
                 }}
               >
-                <Text style={{ color: colors.foreground, fontSize: 12.5, lineHeight: 18 }}>
+                <Text style={{ color: colors.foreground, fontSize: fs.content(12.5), lineHeight: fs.content(18) }}>
                   {t("settings.previewSample")}
                 </Text>
               </View>
@@ -367,11 +374,11 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                   gap: 6,
                 }}
               >
-                <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 17, fontFamily: "monospace" }}>
+                <Text style={{ color: colors.foregroundMuted, fontSize: fs.code(12), lineHeight: fs.code(17), fontFamily: "monospace" }}>
                   {`> ${t("settings.previewSample")}`}
                 </Text>
                 <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap" }}>
-                  <Text style={{ color: colors.foreground, fontSize: 12.5, lineHeight: 18 }}>
+                  <Text style={{ color: colors.foreground, fontSize: fs.content(12.5), lineHeight: fs.content(18) }}>
                     {activePreviewPhrase ? activePreviewPhrase.text.trim() || t("settings.textPlaceholder") : ""}
                   </Text>
                   <View
@@ -386,7 +393,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                 </View>
               </View>
 
-              <Text style={{ color: colors.foregroundMuted, fontSize: 11.5 }}>{t("settings.previewHint")}</Text>
+              <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(11.5) }}>{t("settings.previewHint")}</Text>
             </View>
           </SettingsSection>
 
@@ -410,14 +417,14 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                 })}
               >
                 <Icon name="Plus" size={13} color={atLimit ? colors.foregroundMuted : colors.accent} />
-                <Text style={{ color: atLimit ? colors.foregroundMuted : colors.accent, fontSize: 12, fontWeight: "600" }}>
+                <Text style={{ color: atLimit ? colors.foregroundMuted : colors.accent, fontSize: fs.ui(12), fontWeight: "600" }}>
                   {t("settings.addPhrase")}
                 </Text>
               </Pressable>
             }
           >
             <View style={{ gap: 8 }}>
-              <Text style={{ color: colors.foregroundMuted, fontSize: 12.5, lineHeight: 18 }}>{t("settings.intro")}</Text>
+              <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(12.5), lineHeight: 18 }}>{t("settings.intro")}</Text>
 
               {draft.followUps.length === 0 ? (
                 <View
@@ -431,7 +438,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                     alignItems: "center",
                   }}
                 >
-                  <Text style={{ color: colors.foregroundMuted, fontSize: 12.5, textAlign: "center" }}>
+                  <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(12.5), textAlign: "center" }}>
                     {t("settings.emptyPhrases")}
                   </Text>
                 </View>
@@ -488,7 +495,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                           <Text
                             style={{
                               color: isPreviewed ? colors.accent : colors.foregroundMuted,
-                              fontSize: 12,
+                              fontSize: fs.ui(12),
                               fontWeight: "700",
                               fontFamily: "monospace",
                             }}
@@ -503,7 +510,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                               numberOfLines={1}
                               style={{
                                 color: followUp.label.trim() ? colors.foreground : colors.foregroundMuted,
-                                fontSize: 13.5,
+                                fontSize: fs.ui(13.5),
                                 fontWeight: "600",
                                 flexShrink: 1,
                               }}
@@ -519,13 +526,13 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                                   backgroundColor: dangerTint,
                                 }}
                               >
-                                <Text style={{ color: colors.statusDanger, fontSize: 10.5, fontWeight: "600" }}>
+                                <Text style={{ color: colors.statusDanger, fontSize: fs.ui(10.5), fontWeight: "600" }}>
                                   {t("settings.incompleteBadge")}
                                 </Text>
                               </View>
                             ) : null}
                           </View>
-                          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 12 }}>
+                          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fs.ui(12) }}>
                             {followUp.text.trim() || t("settings.textPlaceholder")}
                           </Text>
                         </View>
@@ -576,7 +583,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                           }}
                         >
                           <View style={{ gap: 4 }}>
-                            <Text style={{ color: colors.foregroundMuted, fontSize: 11.5, fontWeight: "600" }}>
+                            <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(11.5), fontWeight: "600" }}>
                               {t("settings.label")}
                             </Text>
                             <TextInput
@@ -592,12 +599,12 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                                 borderRadius: 8,
                                 paddingVertical: 8,
                                 paddingHorizontal: 10,
-                                fontSize: 13.5,
+                                fontSize: fs.ui(13.5),
                               }}
                             />
                           </View>
                           <View style={{ gap: 4 }}>
-                            <Text style={{ color: colors.foregroundMuted, fontSize: 11.5, fontWeight: "600" }}>
+                            <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(11.5), fontWeight: "600" }}>
                               {t("settings.text")}
                             </Text>
                             <TextInput
@@ -616,11 +623,11 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                                 borderRadius: 8,
                                 paddingVertical: 8,
                                 paddingHorizontal: 10,
-                                fontSize: 13.5,
+                                fontSize: fs.ui(13.5),
                                 lineHeight: 19,
                               }}
                             />
-                            <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("settings.textHint")}</Text>
+                            <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(11) }}>{t("settings.textHint")}</Text>
                           </View>
                         </View>
                       ) : null}
@@ -668,7 +675,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                     <Text
                       style={{
                         color: exists ? colors.foregroundMuted : colors.foreground,
-                        fontSize: 12.5,
+                        fontSize: fs.ui(12.5),
                         fontWeight: "500",
                       }}
                     >
@@ -685,7 +692,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
           {/* Desktop entry 3-way selector */}
           <SettingsSection title={t("settings.desktopEntryTitle")}>
             <View style={{ gap: 8 }}>
-              <Text style={{ color: colors.foregroundMuted, fontSize: 12.5, lineHeight: 18 }}>
+              <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(12.5), lineHeight: 18 }}>
                 {t("settings.desktopEntryHint")}
               </Text>
               <View style={{ gap: 7 }}>
@@ -747,10 +754,10 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                         />
                       </View>
                       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                        <Text style={{ color: colors.foreground, fontSize: 13.5, fontWeight: "600" }}>
+                        <Text style={{ color: colors.foreground, fontSize: fs.ui(13.5), fontWeight: "600" }}>
                           {option.title}
                         </Text>
-                        <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 16 }}>
+                        <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(12), lineHeight: 16 }}>
                           {option.hint}
                         </Text>
                       </View>
@@ -786,7 +793,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                     backgroundColor: pressed ? colors.surface2 : colors.surface1,
                   })}
                 >
-                  <Text style={{ color: colors.foregroundMuted, fontSize: 11.5, fontWeight: "500" }}>
+                  <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(11.5), fontWeight: "500" }}>
                     {t("settings.resetShortcuts")}
                   </Text>
                 </Pressable>
@@ -829,6 +836,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                 >
                   <KeyBindRow
                     colors={colors}
+                    fs={fs}
                     accentTint={accentTint}
                     accentBorder={accentBorder}
                     label={t("settings.quoteKey")}
@@ -842,6 +850,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                   <View style={{ height: 1, backgroundColor: colors.border }} />
                   <KeyBindRow
                     colors={colors}
+                    fs={fs}
                     accentTint={accentTint}
                     accentBorder={accentBorder}
                     label={t("settings.copyKey")}
@@ -853,7 +862,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                     onChange={(copyKey) => updateShortcuts({ copyKey })}
                   />
                   {keyConflict ? (
-                    <Text style={{ color: colors.statusDanger, fontSize: 12, fontWeight: "500" }}>
+                    <Text style={{ color: colors.statusDanger, fontSize: fs.ui(12), fontWeight: "500" }}>
                       {t("settings.keyConflict")}
                     </Text>
                   ) : null}
@@ -887,7 +896,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
             <Text
               style={{
                 color: hasValidationError || settings.saveError ? colors.statusDanger : colors.foreground,
-                fontSize: 13,
+                fontSize: fs.ui(13),
                 fontWeight: "600",
               }}
             >
@@ -905,12 +914,13 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
             </Text>
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <ActionPill colors={colors} label={t("settings.restore")} onPress={restoreDefaults} />
+            <ActionPill colors={colors} fs={fs} label={t("settings.restore")} onPress={restoreDefaults} />
             {settings.saveError ? (
-              <ActionPill colors={colors} label={t("settings.reload")} onPress={discard} />
+              <ActionPill colors={colors} fs={fs} label={t("settings.reload")} onPress={discard} />
             ) : null}
             <ActionPill
               colors={colors}
+              fs={fs}
               label={settings.saving ? t("settings.saving") : t("settings.save")}
               primary
               disabled={!dirty || hasValidationError || settings.saving}
@@ -925,6 +935,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
 
 function TabButton({
   colors,
+  fs,
   icon,
   label,
   badge,
@@ -932,6 +943,7 @@ function TabButton({
   onPress,
 }: {
   colors: Colors;
+  fs: FontScale;
   icon: string;
   label: string;
   badge?: string;
@@ -960,7 +972,7 @@ function TabButton({
         numberOfLines={1}
         style={{
           color: active ? colors.foreground : colors.foregroundMuted,
-          fontSize: 13,
+          fontSize: fs.ui(13),
           fontWeight: active ? "600" : "500",
         }}
       >
@@ -970,7 +982,7 @@ function TabButton({
         <Text
           style={{
             color: colors.foregroundMuted,
-            fontSize: 11,
+            fontSize: fs.ui(11),
             fontFamily: "monospace",
           }}
         >
@@ -983,6 +995,7 @@ function TabButton({
 
 function KeyBindRow({
   colors,
+  fs,
   accentTint,
   accentBorder,
   label,
@@ -994,6 +1007,7 @@ function KeyBindRow({
   onChange,
 }: {
   colors: Colors;
+  fs: FontScale;
   accentTint: string;
   accentBorder: string;
   label: string;
@@ -1008,8 +1022,8 @@ function KeyBindRow({
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
       <View style={{ flex: 1, minWidth: 160, gap: 2 }}>
-        <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "600" }}>{label}</Text>
-        <Text style={{ color: colors.foregroundMuted, fontSize: 11.5 }}>{hint}</Text>
+        <Text style={{ color: colors.foreground, fontSize: fs.ui(13), fontWeight: "600" }}>{label}</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(11.5) }}>{hint}</Text>
       </View>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
         {presets.map((preset) => {
@@ -1033,7 +1047,7 @@ function KeyBindRow({
               <Text
                 style={{
                   color: active ? colors.accent : colors.foregroundMuted,
-                  fontSize: 11.5,
+                  fontSize: fs.ui(11.5),
                   fontWeight: "700",
                   fontFamily: "monospace",
                 }}
@@ -1060,7 +1074,7 @@ function KeyBindRow({
             borderColor: normalized ? accentBorder : colors.border,
             borderWidth: 1,
             borderRadius: 7,
-            fontSize: 13,
+            fontSize: fs.ui(13),
             fontWeight: "700",
             fontFamily: "monospace",
             paddingVertical: 0,
@@ -1084,7 +1098,7 @@ function KeyBindRow({
             <Icon name="X" size={13} color={colors.foregroundMuted} />
           </Pressable>
         ) : (
-          <Text style={{ color: colors.foregroundMuted, fontSize: 11, minWidth: 24, textAlign: "center" }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(11), minWidth: 24, textAlign: "center" }}>
             {offLabel}
           </Text>
         )}
@@ -1095,6 +1109,7 @@ function KeyBindRow({
 
 function PreviewBarPill({
   colors,
+  fs,
   accentTint,
   accentBorder,
   label,
@@ -1104,6 +1119,7 @@ function PreviewBarPill({
   onPress,
 }: {
   colors: Colors;
+  fs: FontScale;
   accentTint: string;
   accentBorder: string;
   label: string;
@@ -1134,14 +1150,14 @@ function PreviewBarPill({
         numberOfLines={1}
         style={{
           color: active ? colors.accent : colors.foreground,
-          fontSize: 12,
+          fontSize: fs.ui(12),
           fontWeight: active ? "600" : "500",
         }}
       >
         {label}
       </Text>
       {shortcut ? (
-        <Text style={{ color: active ? colors.accent : colors.foregroundMuted, fontSize: 10.5, fontFamily: "monospace" }}>
+        <Text style={{ color: active ? colors.accent : colors.foregroundMuted, fontSize: fs.code(10.5), fontFamily: "monospace" }}>
           {shortcut}
         </Text>
       ) : null}
@@ -1190,12 +1206,14 @@ function IconBtn({
 
 function ActionPill({
   colors,
+  fs,
   label,
   primary,
   disabled,
   onPress,
 }: {
   colors: Colors;
+  fs: FontScale;
   label: string;
   primary?: boolean;
   disabled?: boolean;
@@ -1223,7 +1241,7 @@ function ActionPill({
       <Text
         style={{
           color: primary ? colors.accentForeground : colors.foreground,
-          fontSize: 12.5,
+          fontSize: fs.ui(12.5),
           fontWeight: "600",
         }}
       >

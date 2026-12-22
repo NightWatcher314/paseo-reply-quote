@@ -98,19 +98,27 @@ function extractTrigger(entry: TimelineEntryLike): RawPrompt | null {
   return null;
 }
 
-/** Mirrors Paseo's `continuesTimelineTurn`: matching turnIds stay together; distinct turnIds or triggers split. */
-function continuesTurn(turn: Turn | null, nextTurnId: string | undefined, nextIsTrigger: boolean): boolean {
+/**
+ * Mirrors Paseo 0.22.0 visual turn boundaries: every `user_message` opens a new turn even when
+ * steered into the same runtime `turnId`; non-user triggers still group by `turnId` when present.
+ */
+function continuesTurn(
+  turn: Turn | null,
+  nextTurnId: string | undefined,
+  nextTrigger: RawPrompt | null,
+): boolean {
   if (!turn) return false;
+  if (nextTrigger?.source === "user") return false;
   if (turn.turnId !== undefined && nextTurnId !== undefined) {
     return turn.turnId === nextTurnId;
   }
-  return !nextIsTrigger;
+  return !nextTrigger;
 }
 
 /**
- * Groups the messages of a timeline page by turn, oldest first. Mirrors Paseo's timeline turn
- * boundaries: turns start at `user_message` or daemon-delivered prompt `tool_call` triggers
- * (`agent_message`, `agent_finished`, `heartbeat`, etc.), and respect `turnId` when present.
+ * Groups the messages of a timeline page by visual turn, oldest first. Every `user_message` starts
+ * a new turn (even if steered into an active `turnId`); daemon-delivered prompt `tool_call`
+ * triggers (`agent_message`, `agent_finished`, `heartbeat`, etc.) still group by `turnId`.
  */
 export function collectReplies(entries: readonly TimelineEntryLike[]): Reply[] {
   const turns: Turn[] = [];
@@ -118,7 +126,7 @@ export function collectReplies(entries: readonly TimelineEntryLike[]): Reply[] {
   for (const entry of entries) {
     const trigger = extractTrigger(entry);
     if (trigger) {
-      if (!continuesTurn(turn, entry.turnId, true)) {
+      if (!continuesTurn(turn, entry.turnId, trigger)) {
         turn = {
           key: trigger.key,
           turnId: entry.turnId,
@@ -139,7 +147,7 @@ export function collectReplies(entries: readonly TimelineEntryLike[]): Reply[] {
 
     const text = entry.item.text;
     if (entry.item.type !== "assistant_message" || !text?.trim()) continue;
-    if (!continuesTurn(turn, entry.turnId, false)) {
+    if (!continuesTurn(turn, entry.turnId, null)) {
       turn = {
         key: `a-${entry.item.messageId ?? entry.seqStart}`,
         turnId: entry.turnId,

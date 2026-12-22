@@ -48,10 +48,13 @@ import {
   type ReplyMessage,
 } from "./replies";
 import {
+  deriveFontScale,
   QUOTE_ACTIONS,
   QUOTE_SCOPES,
+  quoteCacheKey,
   resolveQuoteSheetAgentId,
   resolveSheetLayout,
+  type FontScale,
   type QuoteSheetBaseProps,
   type QuoteSheetSurface,
 } from "./sheet-host";
@@ -101,20 +104,20 @@ const EMPTY_SET: ReadonlySet<string> = new Set();
 const EMPTY_BLOCKS: readonly QuoteBlock[] = [];
 
 // Module-level SWR cache so re-opening the quote sheet on mobile renders immediately while
-// refreshing the latest turn in the background.
+// refreshing the latest turn in the background. Keyed by host + agent so multi-host IDs stay isolated.
 const quoteCache = new Map<string, LoadState>();
 
-function getCachedState(agentId: string): LoadState | null {
-  const cached = quoteCache.get(agentId);
+function getCachedState(cacheKey: string): LoadState | null {
+  const cached = quoteCache.get(cacheKey);
   if (!cached) return null;
-  quoteCache.delete(agentId);
-  quoteCache.set(agentId, cached);
+  quoteCache.delete(cacheKey);
+  quoteCache.set(cacheKey, cached);
   return cached;
 }
 
-function setCachedState(agentId: string, next: LoadState): void {
-  quoteCache.delete(agentId);
-  quoteCache.set(agentId, next);
+function setCachedState(cacheKey: string, next: LoadState): void {
+  quoteCache.delete(cacheKey);
+  quoteCache.set(cacheKey, next);
   if (quoteCache.size > MAX_CACHED_AGENTS) {
     const oldest = quoteCache.keys().next().value;
     if (oldest !== undefined) quoteCache.delete(oldest);
@@ -265,17 +268,19 @@ export function QuoteSheet(props: QuoteSheetProps) {
   const { t } = useTranslation(messages);
   const agentId = resolveQuoteSheetAgentId(props, activeAgentIdFromDom);
   if (!agentId) {
+    const fs = deriveFontScale(props.theme.fontSize);
     return (
       <View style={{ width: props.layout.compact ? "100%" : 320, paddingVertical: 18, paddingHorizontal: 14, alignItems: "center" }}>
-        <Text style={{ color: props.theme.colors.foregroundMuted, fontSize: 13 }}>{t("sheet.noActiveAgent")}</Text>
+        <Text style={{ color: props.theme.colors.foregroundMuted, fontSize: fs.ui(13) }}>{t("sheet.noActiveAgent")}</Text>
       </View>
     );
   }
-  return <QuoteSheetBody key={agentId} {...props} agentId={agentId} />;
+  return <QuoteSheetBody key={quoteCacheKey(props.host.id, agentId)} {...props} agentId={agentId} />;
 }
 
 function QuoteSheetBody({
   theme,
+  host,
   layout,
   agentId,
   close,
@@ -283,6 +288,7 @@ function QuoteSheetBody({
   nativeShortcuts = false,
   surface = "popover",
 }: QuoteSheetProps & { agentId: string }) {
+  const cacheKey = quoteCacheKey(host.id, agentId);
   const paseo = usePaseo();
   const [composer] = useComposers({ agentId });
   const toast = useToast();
@@ -291,7 +297,7 @@ function QuoteSheetBody({
   const followUps = usableFollowUps(
     (settings.status === "ready" ? settings.values.followUps : undefined) ?? defaultFollowUps(t),
   );
-  const [state, setState] = useState<LoadState | null>(() => getCachedState(agentId));
+  const [state, setState] = useState<LoadState | null>(() => getCachedState(cacheKey));
   const [error, setError] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   // 0 is the newest reply; larger numbers go back in time.
@@ -351,7 +357,7 @@ function QuoteSheetBody({
   );
 
   useEffect(() => {
-    const cached = getCachedState(agentId);
+    const cached = getCachedState(cacheKey);
     setState(cached);
     setError(null);
     fetchPage(null)
@@ -367,7 +373,7 @@ function QuoteSheetBody({
                 hasOlder: current.replies.length > fresh.replies.length ? current.hasOlder : fresh.hasOlder,
               }
             : fresh;
-          setCachedState(agentId, merged);
+          setCachedState(cacheKey, merged);
           return merged;
         });
       })
@@ -379,7 +385,7 @@ function QuoteSheetBody({
           return current;
         });
       });
-  }, [agentId, fetchPage]);
+  }, [cacheKey, fetchPage]);
 
   const loadOlderBatch = useCallback(
     async (advancePage: boolean) => {
@@ -401,7 +407,7 @@ function QuoteSheetBody({
           hasOlder = older.hasOlder;
         }
         const next: LoadState = { replies, olderCursor: nextCursor, hasOlder };
-        setCachedState(agentId, next);
+        setCachedState(cacheKey, next);
         setState(next);
         if (advancePage && replies.length > state.replies.length) setPage(clampedPage + 1);
       } catch (cause) {
@@ -410,7 +416,7 @@ function QuoteSheetBody({
         if (alive.current) setLoadingOlder(false);
       }
     },
-    [agentId, state, clampedPage, loadingOlder, fetchPage, toast, t],
+    [cacheKey, state, clampedPage, loadingOlder, fetchPage, toast, t],
   );
 
   const goOlder = useCallback(async () => {
@@ -868,6 +874,7 @@ function QuoteSheetBody({
   const outlineScrollRef = useRef<NativeScrollView>(null);
   const outlineScrolled = useRef(false);
   const colors = theme.colors;
+  const fs = useMemo(() => deriveFontScale(theme.fontSize), [theme.fontSize]);
   const palette = useMemo(() => deriveSheetPalette(colors), [colors]);
   const count = selectedBlocks.length;
   const otherTurnsCount = Math.max(0, count - currentTurnSelectedCount);
@@ -932,7 +939,7 @@ function QuoteSheetBody({
             numberOfLines={1}
             style={{
               color: colors.foregroundMuted,
-              fontSize: 11,
+              fontSize: fs.ui(11),
               fontWeight: "500",
               paddingHorizontal: 8,
               paddingTop: 3,
@@ -962,11 +969,11 @@ function QuoteSheetBody({
                 >
                   <Text
                     numberOfLines={1}
-                    style={{ color: colors.foreground, fontSize: 12.5, fontWeight: "500" }}
+                    style={{ color: colors.foreground, fontSize: fs.ui(12.5), fontWeight: "500" }}
                   >
                     {followUp.label}
                   </Text>
-                  <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+                  <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fs.ui(11) }}>
                     {followUp.text}
                   </Text>
                 </Pressable>
@@ -994,17 +1001,17 @@ function QuoteSheetBody({
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                     <Text
                       numberOfLines={1}
-                      style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: 12.5, fontWeight: "500" }}
+                      style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fs.ui(12.5), fontWeight: "500" }}
                     >
                       {followUp.label}
                     </Text>
                     {Platform.OS === "web" && index < 9 ? (
-                      <Text style={{ color: colors.foregroundMuted, fontSize: 10.5, fontFamily: "monospace" }}>
+                      <Text style={{ color: colors.foregroundMuted, fontSize: fs.code(10.5), fontFamily: "monospace" }}>
                         {index + 1}
                       </Text>
                     ) : null}
                   </View>
-                  <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+                  <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fs.ui(11) }}>
                     {followUp.text}
                   </Text>
                 </Pressable>
@@ -1032,7 +1039,7 @@ function QuoteSheetBody({
         })}
       >
         <Icon name="Copy" size={13} color={colors.foregroundMuted} />
-        <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: 12.5, fontWeight: "500" }}>
+        <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: fs.ui(12.5), fontWeight: "500" }}>
           {t("sheet.copyQuote")}
         </Text>
         {nativeShortcuts && NativeShortcut ? <NativeShortcut action={QUOTE_ACTIONS.copy} /> : null}
@@ -1083,7 +1090,7 @@ function QuoteSheetBody({
                 style={{
                   flexShrink: 1,
                   color: colors.accent,
-                  fontSize: 12,
+                  fontSize: fs.ui(12),
                   fontWeight: "500",
                 }}
               >
@@ -1098,7 +1105,7 @@ function QuoteSheetBody({
                 flex: 1,
                 minWidth: 0,
                 color: colors.foreground,
-                fontSize: 12,
+                fontSize: fs.ui(12),
                 fontWeight: "500",
               }}
             >
@@ -1184,7 +1191,7 @@ function QuoteSheetBody({
   if (error) {
     return (
       <View style={[sheetStyle, { paddingVertical: 16, paddingHorizontal: 4 }]}>
-        <Text style={{ color: colors.statusDanger, fontSize: 13 }}>{t("sheet.loadFailed", { error })}</Text>
+        <Text style={{ color: colors.statusDanger, fontSize: fs.ui(13) }}>{t("sheet.loadFailed", { error })}</Text>
       </View>
     );
   }
@@ -1216,8 +1223,8 @@ function QuoteSheetBody({
             borderWidth: 1,
             borderRadius: 10,
             padding: 12,
-            fontSize: 13.5,
-            lineHeight: 20,
+            fontSize: fs.content(13.5),
+            lineHeight: fs.content(20),
           }}
         />
         {footer}
@@ -1229,7 +1236,7 @@ function QuoteSheetBody({
   if (!state.replies.length) {
     return (
       <View style={[sheetStyle, { paddingVertical: 20, paddingHorizontal: 4, alignItems: "center" }]}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{t("sheet.empty")}</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(13) }}>{t("sheet.empty")}</Text>
       </View>
     );
   }
@@ -1242,7 +1249,7 @@ function QuoteSheetBody({
         <View style={{ flexShrink: 0, borderBottomWidth: 1, borderBottomColor: colors.border, paddingBottom: 7, gap: 6 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 24 }}>
             <Icon name="List" size={14} color={colors.accent} />
-            <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: 13, fontWeight: "600" }}>
+            <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: fs.ui(13), fontWeight: "600" }}>
               {t("sheet.outlineTitle")} ({state.replies.length}
               {state.hasOlder ? "+" : ""})
             </Text>
@@ -1281,7 +1288,7 @@ function QuoteSheetBody({
                 minWidth: 0,
                 paddingVertical: 6,
                 color: colors.foreground,
-                fontSize: 12.5,
+                fontSize: fs.ui(12.5),
               }}
             />
             {outlineQuery ? (
@@ -1310,7 +1317,7 @@ function QuoteSheetBody({
                 opacity: loadingOlder ? 0.6 : 1,
               })}
             >
-              <Text style={{ color: colors.foregroundMuted, fontSize: 12, fontWeight: "500" }}>
+              <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(12), fontWeight: "500" }}>
                 {loadingOlder ? t("sheet.loading") : t("sheet.outlineLoadMore")}
               </Text>
             </Pressable>
@@ -1320,7 +1327,7 @@ function QuoteSheetBody({
               {!reverseOutlineOrder ? loadMoreButton : null}
               {outlineRows.length === 0 ? (
                 <View style={{ paddingVertical: 18, alignItems: "center" }}>
-                  <Text style={{ color: colors.foregroundMuted, fontSize: 12.5 }}>{t("sheet.outlineEmpty")}</Text>
+                  <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(12.5) }}>{t("sheet.outlineEmpty")}</Text>
                 </View>
               ) : (
                 outlineRows.map(({ pageIndex, entry, hasSelection }, rowIdx) => {
@@ -1376,7 +1383,7 @@ function QuoteSheetBody({
                             flex: 1,
                             minWidth: 0,
                             color: isCurrent ? colors.accent : colors.foregroundMuted,
-                            fontSize: 11,
+                            fontSize: fs.ui(11),
                             fontWeight: "600",
                           }}
                         >
@@ -1392,12 +1399,12 @@ function QuoteSheetBody({
                               backgroundColor: palette.accentBadgeBg,
                             }}
                           >
-                            <Text style={{ color: colors.accent, fontSize: 10, fontWeight: "600" }}>
+                            <Text style={{ color: colors.accent, fontSize: fs.ui(10), fontWeight: "600" }}>
                               {t("sheet.selectedBadge")}
                             </Text>
                           </View>
                         ) : null}
-                        <Text style={{ color: colors.foregroundMuted, fontSize: 10.5 }}>
+                        <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(10.5) }}>
                           {pageIndex === 0
                             ? t("sheet.outlineLatestBadge")
                             : t("sheet.outlineTurnBadge", { count: pageIndex })}{" "}
@@ -1408,8 +1415,8 @@ function QuoteSheetBody({
                         numberOfLines={2}
                         style={{
                           color: colors.foreground,
-                          fontSize: 12.5,
-                          lineHeight: 17,
+                          fontSize: fs.content(12.5),
+                          lineHeight: fs.content(17),
                         }}
                       >
                         {entry.preview || t("sheet.outlineAssistantOnly")}
@@ -1459,6 +1466,7 @@ function QuoteSheetBody({
           <DocBlockView
             key={entry.key}
             theme={theme}
+            fs={fs}
             palette={palette}
             entry={entry}
             granularity={granularity}
@@ -1527,7 +1535,7 @@ function QuoteSheetBody({
             backgroundColor: pressed ? palette.pressBg : "transparent",
           })}
         >
-          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12.5, fontWeight: "600", flexShrink: 1 }}>
+          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fs.ui(12.5), fontWeight: "600", flexShrink: 1 }}>
             {clampedPage === 0 ? t("sheet.latest") : t("sheet.turnsBack", { count: clampedPage })} · {formatTime(reply.timestamp)}
           </Text>
           {nativeShortcuts && NativeShortcut ? <NativeShortcut action={QUOTE_ACTIONS.toggleOutline} /> : null}
@@ -1651,7 +1659,7 @@ function QuoteSheetBody({
               minWidth: 0,
               paddingVertical: 6,
               color: colors.foreground,
-              fontSize: 12.5,
+              fontSize: fs.ui(12.5),
             }}
           />
           {filterQuery ? (
@@ -1697,7 +1705,7 @@ function QuoteSheetBody({
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 6, paddingBottom: 2 }}>
             <Icon name={iconName} size={11} color={colors.foregroundMuted} />
-            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600", flex: 1 }}>
+            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fs.ui(11), fontWeight: "600", flex: 1 }}>
               {label}
             </Text>
           </View>
@@ -1724,7 +1732,7 @@ function QuoteSheetBody({
             backgroundColor: pressed ? palette.pressBg : palette.cardBg,
           })}
         >
-          <Text style={{ color: colors.foregroundMuted, fontSize: 12, fontWeight: "500" }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(12), fontWeight: "500" }}>
             {stepsOpen ? t("sheet.hideSteps") : t("sheet.showSteps", { count: reply.steps.length })}
           </Text>
         </Pressable>
@@ -1740,7 +1748,7 @@ function QuoteSheetBody({
       ) : null}
       {reply.final ? renderMessage(reply.final) : null}
       {normalizedQuery && visibleEntries.length === 0 ? (
-        <Text style={{ color: colors.foregroundMuted, fontSize: 12.5, textAlign: "center", paddingVertical: 18 }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(12.5), textAlign: "center", paddingVertical: 18 }}>
           {t("sheet.filterEmpty")}
         </Text>
       ) : null}
@@ -1786,6 +1794,7 @@ function QuoteSheetBody({
  */
 const DocBlockView = memo(function DocBlockView({
   theme,
+  fs,
   palette,
   entry,
   granularity,
@@ -1800,6 +1809,7 @@ const DocBlockView = memo(function DocBlockView({
   onToggleCodeLines,
 }: {
   theme: Theme;
+  fs: FontScale;
   palette: SheetPalette;
   entry: BlockEntry;
   granularity: Granularity;
@@ -1848,7 +1858,7 @@ const DocBlockView = memo(function DocBlockView({
             <Text
               style={{
                 color: colors.foregroundMuted,
-                fontSize: 10.5,
+                fontSize: fs.ui(10.5),
                 fontWeight: "600",
                 fontFamily: "monospace",
                 textTransform: "uppercase",
@@ -1866,7 +1876,7 @@ const DocBlockView = memo(function DocBlockView({
                 backgroundColor: pressed ? palette.pressBg : palette.accentBadgeBg,
               })}
             >
-              <Text style={{ color: colors.accent, fontSize: 10.5, fontWeight: "600" }}>{wholeBlockLabel}</Text>
+              <Text style={{ color: colors.accent, fontSize: fs.ui(10.5), fontWeight: "600" }}>{wholeBlockLabel}</Text>
             </Pressable>
           </View>
           <View style={{ paddingVertical: 4 }}>
@@ -1896,8 +1906,8 @@ const DocBlockView = memo(function DocBlockView({
                       width: 24,
                       textAlign: "right",
                       color: linePicked ? colors.accent : colors.foregroundMuted,
-                      fontSize: 11,
-                      lineHeight: 17,
+                      fontSize: fs.code(11),
+                      lineHeight: fs.code(17),
                       fontFamily: "monospace",
                       opacity: linePicked ? 1 : 0.65,
                     }}
@@ -1909,8 +1919,8 @@ const DocBlockView = memo(function DocBlockView({
                       flex: 1,
                       minWidth: 0,
                       color: colors.foreground,
-                      fontSize: 12,
-                      lineHeight: 17,
+                      fontSize: fs.code(12),
+                      lineHeight: fs.code(17),
                       fontFamily: "monospace",
                     }}
                   >
@@ -1948,7 +1958,7 @@ const DocBlockView = memo(function DocBlockView({
             <Text
               style={{
                 color: colors.foregroundMuted,
-                fontSize: 10.5,
+                fontSize: fs.ui(10.5),
                 fontWeight: "600",
                 fontFamily: "monospace",
                 textTransform: "uppercase",
@@ -1973,7 +1983,7 @@ const DocBlockView = memo(function DocBlockView({
                     backgroundColor: pressed ? palette.pressBg : colors.surface0,
                   })}
                 >
-                  <Text style={{ color: colors.foregroundMuted, fontSize: 10.5, fontWeight: "600" }}>
+                  <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(10.5), fontWeight: "600" }}>
                     {pickLinesLabel}
                   </Text>
                 </Pressable>
@@ -1987,7 +1997,7 @@ const DocBlockView = memo(function DocBlockView({
                     backgroundColor: palette.accentBadgeBg,
                   }}
                 >
-                  <Text style={{ color: colors.accent, fontSize: 10.5, fontWeight: "600" }}>{selectedBadge}</Text>
+                  <Text style={{ color: colors.accent, fontSize: fs.ui(10.5), fontWeight: "600" }}>{selectedBadge}</Text>
                 </View>
               ) : null}
             </View>
@@ -1997,8 +2007,8 @@ const DocBlockView = memo(function DocBlockView({
           numberOfLines={picked ? undefined : PREVIEW_LINES}
           style={{
             color: colors.foreground,
-            fontSize: 12,
-            lineHeight: 17,
+            fontSize: fs.code(12),
+            lineHeight: fs.code(17),
             fontFamily: "monospace",
           }}
         >
@@ -2032,8 +2042,8 @@ const DocBlockView = memo(function DocBlockView({
           numberOfLines={picked ? undefined : PREVIEW_LINES}
           style={{
             color: colors.foreground,
-            fontSize: 12,
-            lineHeight: 17,
+            fontSize: fs.code(12),
+            lineHeight: fs.code(17),
             fontFamily: "monospace",
           }}
         >
@@ -2045,7 +2055,7 @@ const DocBlockView = memo(function DocBlockView({
 
   if (block.kind === "heading") {
     const level = block.level ?? 3;
-    const fontSize = level === 1 ? 15.5 : level === 2 ? 14.5 : 13.5;
+    const fontSize = fs.content(level === 1 ? 15.5 : level === 2 ? 14.5 : 13.5);
     return (
       <Pressable
         accessibilityRole="checkbox"
@@ -2064,8 +2074,8 @@ const DocBlockView = memo(function DocBlockView({
         })}
       >
         {picked ? <AccentBar color={colors.accent} /> : null}
-        <Text style={{ color: colors.foreground, fontSize, lineHeight: fontSize + 5, fontWeight: "700" }}>
-          <InlineRuns text={blockBody(block)} theme={theme} highlighted={picked} />
+        <Text style={{ color: colors.foreground, fontSize, lineHeight: fontSize + fs.content(5), fontWeight: "700" }}>
+          <InlineRuns text={blockBody(block)} theme={theme} fs={fs} highlighted={picked} />
         </Text>
       </Pressable>
     );
@@ -2075,6 +2085,7 @@ const DocBlockView = memo(function DocBlockView({
     return (
       <SentenceFlowBlock
         theme={theme}
+        fs={fs}
         palette={palette}
         block={block}
         sentences={getSentences(entry)}
@@ -2115,11 +2126,11 @@ const DocBlockView = memo(function DocBlockView({
             numberOfLines={picked ? undefined : PREVIEW_LINES}
             style={{
               color: picked ? colors.foreground : colors.foregroundMuted,
-              fontSize: 13,
-              lineHeight: 19,
+              fontSize: fs.content(13),
+              lineHeight: fs.content(19),
             }}
           >
-            <InlineRuns text={blockBody(block)} theme={theme} highlighted={picked} />
+            <InlineRuns text={blockBody(block)} theme={theme} fs={fs} highlighted={picked} />
           </Text>
         </View>
       </Pressable>
@@ -2152,8 +2163,8 @@ const DocBlockView = memo(function DocBlockView({
             style={{
               minWidth: 15,
               color: picked ? colors.accent : colors.foregroundMuted,
-              fontSize: 13,
-              lineHeight: 20,
+              fontSize: fs.content(13),
+              lineHeight: fs.content(20),
               fontWeight: picked ? "600" : undefined,
             }}
           >
@@ -2161,9 +2172,9 @@ const DocBlockView = memo(function DocBlockView({
           </Text>
           <Text
             numberOfLines={picked ? undefined : PREVIEW_LINES}
-            style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: 13.5, lineHeight: 20 }}
+            style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fs.content(13.5), lineHeight: fs.content(20) }}
           >
-            <InlineRuns text={blockBody(block)} theme={theme} highlighted={picked} />
+            <InlineRuns text={blockBody(block)} theme={theme} fs={fs} highlighted={picked} />
           </Text>
         </Pressable>
       </IndentWrapper>
@@ -2189,9 +2200,9 @@ const DocBlockView = memo(function DocBlockView({
       {picked ? <AccentBar color={colors.accent} /> : null}
       <Text
         numberOfLines={picked ? undefined : PREVIEW_LINES}
-        style={{ color: colors.foreground, fontSize: 13.5, lineHeight: 20 }}
+        style={{ color: colors.foreground, fontSize: fs.content(13.5), lineHeight: fs.content(20) }}
       >
-        <InlineRuns text={blockBody(block)} theme={theme} highlighted={picked} />
+        <InlineRuns text={blockBody(block)} theme={theme} fs={fs} highlighted={picked} />
       </Text>
     </Pressable>
   );
@@ -2203,6 +2214,7 @@ const DocBlockView = memo(function DocBlockView({
  */
 const SentenceFlowBlock = memo(function SentenceFlowBlock({
   theme,
+  fs,
   palette,
   block,
   sentences,
@@ -2210,6 +2222,7 @@ const SentenceFlowBlock = memo(function SentenceFlowBlock({
   onToggle,
 }: {
   theme: Theme;
+  fs: FontScale;
   palette: SheetPalette;
   block: QuoteBlock;
   sentences: readonly Unit[];
@@ -2221,8 +2234,8 @@ const SentenceFlowBlock = memo(function SentenceFlowBlock({
   const single = sentences.length === 1 ? sentences[0] : null;
   const baseTextStyle =
     block.kind === "quote"
-      ? { color: anyPicked ? colors.foreground : colors.foregroundMuted, fontSize: 13, lineHeight: 19 }
-      : { color: colors.foreground, fontSize: 13.5, lineHeight: 20 };
+      ? { color: anyPicked ? colors.foreground : colors.foregroundMuted, fontSize: fs.content(13), lineHeight: fs.content(19) }
+      : { color: colors.foreground, fontSize: fs.content(13.5), lineHeight: fs.content(20) };
 
   const flowingText = (
     <Text style={[block.kind === "list" ? { flex: 1, minWidth: 0 } : null, baseTextStyle]}>
@@ -2237,7 +2250,7 @@ const SentenceFlowBlock = memo(function SentenceFlowBlock({
               onPress={single ? undefined : () => onToggle(unit.key)}
               style={picked ? { backgroundColor: palette.accentHighlight } : undefined}
             >
-              <InlineRuns text={blockBody(unit.block)} theme={theme} highlighted={picked} />
+              <InlineRuns text={blockBody(unit.block)} theme={theme} fs={fs} highlighted={picked} />
             </Text>
           </Fragment>
         );
@@ -2291,8 +2304,8 @@ const SentenceFlowBlock = memo(function SentenceFlowBlock({
               style={{
                 minWidth: 15,
                 color: anyPicked ? colors.accent : colors.foregroundMuted,
-                fontSize: 13,
-                lineHeight: 20,
+                fontSize: fs.content(13),
+                lineHeight: fs.content(20),
                 fontWeight: anyPicked ? "600" : undefined,
               }}
             >
@@ -2376,10 +2389,12 @@ function AccentBar({ color }: { color: string }) {
 function InlineRuns({
   text,
   theme,
+  fs,
   highlighted,
 }: {
   text: string;
   theme: Theme;
+  fs: FontScale;
   highlighted: boolean;
 }) {
   const colors = theme.colors;
@@ -2414,7 +2429,7 @@ function InlineRuns({
               key={index}
               style={{
                 fontFamily: "monospace",
-                fontSize: 12,
+                fontSize: fs.code(12),
                 backgroundColor: highlighted ? undefined : colors.surface2,
               }}
             >
@@ -2440,6 +2455,7 @@ function Segmented<Value extends string>({
   onChange(value: Value): void;
 }) {
   const colors = theme.colors;
+  const fs = deriveFontScale(theme.fontSize);
   return (
     <View
       accessibilityRole="radiogroup"
@@ -2470,7 +2486,7 @@ function Segmented<Value extends string>({
             <Text
               style={{
                 color: active ? colors.foreground : colors.foregroundMuted,
-                fontSize: 12,
+                fontSize: fs.ui(12),
                 fontWeight: active ? "600" : "500",
               }}
             >
@@ -2503,6 +2519,7 @@ function SplitInsertButton({
   onToggleMenu(): void;
 }) {
   const colors = theme.colors;
+  const fs = deriveFontScale(theme.fontSize);
   const dividerColor = withAlpha(colors.accentForeground, 0.28) ?? colors.border;
   return (
     <View
@@ -2530,7 +2547,7 @@ function SplitInsertButton({
           opacity: pressed && !disabled ? 0.8 : 1,
         })}
       >
-        <Text style={{ color: colors.accentForeground, fontSize: compact ? 12 : 12.5, fontWeight: "600" }}>{label}</Text>
+        <Text style={{ color: colors.accentForeground, fontSize: fs.ui(compact ? 12 : 12.5), fontWeight: "600" }}>{label}</Text>
       </Pressable>
       <View style={{ width: 1, marginVertical: compact ? 4 : 5, backgroundColor: dividerColor }} />
       <Pressable
@@ -2568,6 +2585,7 @@ function SmallButton({
   onPress(): void;
 }) {
   const colors = theme.colors;
+  const fs = deriveFontScale(theme.fontSize);
   return (
     <Pressable
       accessibilityRole="button"
@@ -2593,7 +2611,7 @@ function SmallButton({
       <Text
         style={{
           color: primary ? colors.accentForeground : colors.foreground,
-          fontSize: 12.5,
+          fontSize: fs.ui(12.5),
           fontWeight: primary ? "600" : "500",
         }}
       >
@@ -2654,6 +2672,7 @@ function GhostButton({
   onPress(): void;
 }) {
   const colors = theme.colors;
+  const fs = deriveFontScale(theme.fontSize);
   return (
     <Pressable
       accessibilityRole="button"
@@ -2667,7 +2686,7 @@ function GhostButton({
         opacity: disabled ? 0.35 : pressed ? 0.65 : 1,
       })}
     >
-      <Text style={{ color: colors.foregroundMuted, fontSize: 12, fontWeight: "500" }}>{label}</Text>
+      <Text style={{ color: colors.foregroundMuted, fontSize: fs.ui(12), fontWeight: "500" }}>{label}</Text>
     </Pressable>
   );
 }

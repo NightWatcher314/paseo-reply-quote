@@ -155,6 +155,22 @@ describe("collectReplies & mergeOlder", () => {
     assert.equal(replies[1].final?.blocks[0].text, "Separate turn reply.");
   });
 
+  it("splits visual turns on every user_message even when steered into the same turnId", () => {
+    const entries: TimelineEntryLike[] = [
+      { turnId: "turn-1", timestamp: "2026-12-07T01:00:00Z", seqStart: 1, item: { type: "user_message", messageId: "u1", text: "First prompt" } },
+      { turnId: "turn-1", timestamp: "2026-12-07T01:00:05Z", seqStart: 2, item: { type: "assistant_message", messageId: "a1", text: "Working on first." } },
+      { turnId: "turn-1", timestamp: "2026-12-07T01:00:08Z", seqStart: 3, item: { type: "user_message", messageId: "u2", text: "Steered follow-up" } },
+      { turnId: "turn-1", timestamp: "2026-12-07T01:00:12Z", seqStart: 4, item: { type: "assistant_message", messageId: "a2", text: "Handling follow-up." } },
+    ];
+
+    const replies = collectReplies(entries);
+    assert.equal(replies.length, 2);
+    assert.equal(replies[0].prompts[0].blocks[0].text, "First prompt");
+    assert.equal(replies[0].final?.blocks[0].text, "Working on first.");
+    assert.equal(replies[1].prompts[0].blocks[0].text, "Steered follow-up");
+    assert.equal(replies[1].final?.blocks[0].text, "Handling follow-up.");
+  });
+
   it("merges older pages in front without duplicating existing turns", () => {
     const older = collectReplies([
       { timestamp: "2026-12-07T00:50:00Z", seqStart: 1, item: { type: "user_message", messageId: "u0", text: "Old" } },

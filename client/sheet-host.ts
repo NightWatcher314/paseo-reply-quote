@@ -1,9 +1,39 @@
+import type { PluginFontSizes } from "@getpaseo/plugin";
 import type {
   PluginButtonContentProps,
   PluginClientContext,
   PluginComposerPillPopoverProps,
 } from "@getpaseo/plugin/client";
 import type { ViewStyle } from "react-native";
+
+// Paseo default font sizes (packages/app/src/styles/theme.ts FONT_SIZE).
+const DEFAULT_UI_BASE_FONT = 14;
+const DEFAULT_CONTENT_FONT = 15;
+const DEFAULT_CODE_FONT = 12;
+
+export interface FontScale {
+  ui(size: number): number;
+  content(size: number): number;
+  code(size: number): number;
+}
+
+/** Scales plugin font sizes proportionally with Paseo's `theme.fontSize` (falls back to 1× on older apps). */
+export function deriveFontScale(fontSize?: Partial<PluginFontSizes>): FontScale {
+  const uiRatio = fontSize?.base ? fontSize.base / DEFAULT_UI_BASE_FONT : 1;
+  const contentRatio = fontSize?.content ? fontSize.content / DEFAULT_CONTENT_FONT : 1;
+  const codeRatio = fontSize?.code ? fontSize.code / DEFAULT_CODE_FONT : 1;
+  const round = (value: number) => Math.round(value * 2) / 2;
+  return {
+    ui: (size) => (uiRatio === 1 ? size : round(size * uiRatio)),
+    content: (size) => (contentRatio === 1 ? size : round(size * contentRatio)),
+    code: (size) => (codeRatio === 1 ? size : round(size * codeRatio)),
+  };
+}
+
+/** Host-scoped cache key so agents on different Paseo hosts never collide. */
+export function quoteCacheKey(hostId: string, agentId: string): string {
+  return `${hostId}:${agentId}`;
+}
 
 // Paseo <= 0.19 PluginPopoverSurface caps wide popovers at 440px and adds 32px vertical padding.
 export const LEGACY_DESKTOP_SHEET_HEIGHT = 404;

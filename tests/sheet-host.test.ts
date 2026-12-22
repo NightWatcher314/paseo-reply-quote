@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   createSheetModalStore,
+  deriveFontScale,
   detectHostCapabilities,
   LEGACY_DESKTOP_SHEET_HEIGHT,
   QUOTE_ACTIONS,
   QUOTE_DEFAULT_KEYBINDINGS,
+  quoteCacheKey,
   RAW_DESKTOP_POPOVER_HEIGHT,
   RAW_DESKTOP_POPOVER_WIDTH,
   resolveQuoteSheetAgentId,
@@ -174,5 +176,33 @@ describe("QUOTE_DEFAULT_KEYBINDINGS", () => {
       assert.equal(seen.has(key), false, `duplicate keybinding ${key}`);
       seen.add(key);
     }
+  });
+});
+
+describe("quoteCacheKey", () => {
+  it("isolates identical agent IDs across different hosts", () => {
+    assert.notEqual(quoteCacheKey("host-a", "agent-1"), quoteCacheKey("host-b", "agent-1"));
+    assert.equal(quoteCacheKey("host-a", "agent-1"), "host-a:agent-1");
+  });
+});
+
+describe("deriveFontScale", () => {
+  it("returns 1x sizes when theme.fontSize is omitted or matches Paseo defaults", () => {
+    const fallback = deriveFontScale(undefined);
+    assert.equal(fallback.ui(12.5), 12.5);
+    assert.equal(fallback.content(13.5), 13.5);
+    assert.equal(fallback.code(12), 12);
+
+    const defaults = deriveFontScale({ base: 14, content: 15, code: 12 });
+    assert.equal(defaults.ui(12.5), 12.5);
+    assert.equal(defaults.content(13.5), 13.5);
+    assert.equal(defaults.code(12), 12);
+  });
+
+  it("scales UI, content, and code sizes independently when host font sizes change", () => {
+    const scaled = deriveFontScale({ base: 17.5, content: 18, code: 15 });
+    assert.equal(scaled.ui(12), 15);
+    assert.equal(scaled.content(15), 18);
+    assert.equal(scaled.code(12), 15);
   });
 });

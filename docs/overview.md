@@ -47,7 +47,7 @@ The selection bar depends on Paseo's DOM markers (`data-testid` values and `data
 
 1. The sheet opens from the composer pill, a header button popover, or the `open-sheet` action (default `Alt+Shift+Q`, also listed in the Command Center), which opens it as a modal.
 2. `QuoteSheet` loads the agent timeline with `paseo.agents.ref(agentId).timeline.refetch` (`projection: "projected"`, `wholeTurns: true`): the tail first, then older pages on demand. If the newest turn has no assistant reply yet it loads one older page.
-3. `collectReplies` groups entries into turns. A turn starts at a `user_message` or at a daemon-delivered prompt tool call (`heartbeat`, `agent_message`, `agent_finished`, `agent_errored`, `agent_needs_permission`, `agent_closed`) and respects `turnId` when present. The last assistant message of a turn is its `final` reply; earlier ones are `steps`.
+3. `collectReplies` groups entries into visual turns, matching Paseo 0.22.0. Every `user_message` starts a new turn even when sharing a runtime `turnId`; daemon-delivered prompt tool calls (`heartbeat`, `agent_message`, `agent_finished`, `agent_errored`, `agent_needs_permission`, `agent_closed`) still group by `turnId` when present. The last assistant message of a turn is its `final` reply; earlier ones are `steps`.
 4. `splitBlocks` turns each message into blocks (text, list item, heading, quote, table, code); sentence and code-line modes split blocks further.
 5. Insert joins the selected blocks, and `insertQuote` appends the blockquote and optional phrase to the composer returned by `useComposers({ agentId })`.
 
@@ -75,7 +75,7 @@ The selection bar depends on Paseo's DOM markers (`data-testid` values and `data
 | --- | --- | --- |
 | Plugin settings `quote`: `followUps` (max 9), `desktopEntry`, `shortcuts` (`enabled`, `quoteKey`, `copyKey`, `phraseDigits`), `showPillOnDesktop` | Paseo host plugin settings, scope `host`; shared by every client of that host | Paseo host; schema in `shared/settings.ts` |
 | Agent timelines | Paseo host; read through the app's own connection | Paseo |
-| Loaded replies per agent | In-memory cache in `client/quote-sheet.tsx`, per app session | This plugin |
+| Loaded replies per agent | In-memory cache in `client/quote-sheet.tsx`, keyed by host id and agent id, per app session | This plugin |
 | Quote text | The composer draft, until the user sends it | Paseo composer |
 
 `followUps` stays unset until the user saves; the client then shows default phrases in the app language. `resolveDesktopEntry` uses `desktopEntry` when set and otherwise maps `showPillOnDesktop` to `pill` or `none`; saving writes both fields. Shortcut keys are single letters A–Z, normalized by `normalizeShortcutKey`.
