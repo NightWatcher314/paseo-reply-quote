@@ -18,6 +18,7 @@ import {
   quoteSettings,
   resolveDesktopEntry,
   resolveShortcuts,
+  resolveTurnQuoteButton,
   type DesktopEntry,
   type FollowUp,
   type ShortcutsConfig,
@@ -28,6 +29,7 @@ import { deriveFontScale, type FontScale } from "./sheet-host";
 export interface AppliedSettings {
   readonly followUps: readonly FollowUp[];
   readonly desktopEntry: DesktopEntry;
+  readonly turnQuoteButton: boolean;
   readonly shortcuts: ShortcutsConfig;
 }
 
@@ -40,6 +42,7 @@ interface Draft {
   readonly revision: string;
   readonly followUps: readonly FollowUp[];
   readonly desktopEntry: DesktopEntry;
+  readonly turnQuoteButton: boolean;
   readonly shortcuts: ShortcutsConfig;
 }
 
@@ -67,6 +70,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
         revision: settings.revision,
         followUps: initialFollowUps,
         desktopEntry: resolveDesktopEntry(settings.values),
+        turnQuoteButton: resolveTurnQuoteButton(settings.values),
         shortcuts: resolveShortcuts(settings.values.shortcuts),
       });
       setPreviewTarget(initialFollowUps.length > 0 ? 0 : "quote");
@@ -93,6 +97,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
                   onSettingsApplied?.({
                     followUps: defaultFollowUps(t),
                     desktopEntry: "none",
+                    turnQuoteButton: true,
                     shortcuts: DEFAULT_SHORTCUTS,
                   });
                 }
@@ -160,7 +165,12 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
   const restoreDefaults = () => {
     setSaved(false);
     if (tab === "desktop") {
-      setDraft({ ...draft, desktopEntry: "none", shortcuts: { ...DEFAULT_SHORTCUTS } });
+      setDraft({
+        ...draft,
+        desktopEntry: "none",
+        turnQuoteButton: true,
+        shortcuts: { ...DEFAULT_SHORTCUTS },
+      });
     } else {
       const defaults = defaultFollowUps(t);
       setDraft({ ...draft, followUps: defaults });
@@ -171,6 +181,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
 
   const currentFollowUps = settings.values.followUps ?? defaultFollowUps(t);
   const currentDesktopEntry = resolveDesktopEntry(settings.values);
+  const currentTurnQuoteButton = resolveTurnQuoteButton(settings.values);
   const currentShortcuts = resolveShortcuts(settings.values.shortcuts);
 
   const normalizedFollowUps = draft.followUps.map((f) => ({ label: f.label.trim(), text: f.text.trim() }));
@@ -186,6 +197,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
   const dirty =
     JSON.stringify(normalizedFollowUps) !== JSON.stringify(currentFollowUps) ||
     draft.desktopEntry !== currentDesktopEntry ||
+    draft.turnQuoteButton !== currentTurnQuoteButton ||
     JSON.stringify(normalizedShortcuts) !== JSON.stringify(currentShortcuts);
 
   const save = async () => {
@@ -196,6 +208,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
         followUps: normalizedFollowUps,
         showPillOnDesktop: draft.desktopEntry === "pill",
         desktopEntry: draft.desktopEntry,
+        turnQuoteButton: draft.turnQuoteButton,
         shortcuts: normalizedShortcuts,
       },
       draft.revision,
@@ -204,6 +217,7 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
       onSettingsApplied?.({
         followUps: normalizedFollowUps,
         desktopEntry: draft.desktopEntry,
+        turnQuoteButton: draft.turnQuoteButton,
         shortcuts: normalizedShortcuts,
       });
       setDraft(null);
@@ -777,6 +791,19 @@ export function FollowUpSettings({ theme, onSettingsApplied }: FollowUpSettingsP
               </View>
             </View>
           </SettingsSection>
+
+          {/* Per-turn reply footer button */}
+          <SettingsCard>
+            <SettingsSwitch
+              label={t("settings.turnQuoteButton")}
+              hint={t("settings.turnQuoteButtonHint")}
+              value={draft.turnQuoteButton}
+              onValueChange={(turnQuoteButton) => {
+                setSaved(false);
+                setDraft({ ...draft, turnQuoteButton });
+              }}
+            />
+          </SettingsCard>
 
           {/* Keyboard shortcuts configuration */}
           <SettingsSection

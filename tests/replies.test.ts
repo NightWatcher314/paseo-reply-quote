@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   buildOutlineEntry,
   collectReplies,
+  matchAssistantMarkdown,
   mergeNewer,
   mergeOlder,
   repliesOverlap,
@@ -251,5 +252,36 @@ describe("collectReplies & mergeOlder", () => {
     const second = buildOutlineEntry(replies[1]);
     assert.equal(second.source, "assistant");
     assert.equal(second.preview, "Orphan reply");
+  });
+});
+
+describe("matchAssistantMarkdown", () => {
+  it("matches exact rendered plain text back to raw Markdown", () => {
+    const raw = "## Summary\n\nUse **cache** with `foo()`.\n\n```ts\nconst x = 1;\n```";
+    const entries: TimelineEntryLike[] = [
+      { timestamp: "2026-12-07T02:00:00Z", seqStart: 1, item: { type: "user_message", messageId: "u1", text: "Explain" } },
+      { timestamp: "2026-12-07T02:00:05Z", seqStart: 2, item: { type: "assistant_message", messageId: "a1", text: raw } },
+    ];
+    assert.equal(matchAssistantMarkdown(entries, "Summary Use cache with foo(). const x = 1;"), raw);
+  });
+
+  it("prefers the newest matching reply and returns null when unmatched", () => {
+    const entries: TimelineEntryLike[] = [
+      { timestamp: "2026-12-07T02:00:00Z", seqStart: 1, item: { type: "assistant_message", messageId: "a1", text: "Done." } },
+      { timestamp: "2026-12-07T02:01:00Z", seqStart: 2, item: { type: "assistant_message", messageId: "a2", text: "Done." } },
+    ];
+    assert.equal(matchAssistantMarkdown(entries, "Done."), "Done.");
+    assert.equal(matchAssistantMarkdown(entries, "Completely unrelated text"), null);
+  });
+
+  it("tolerates minor DOM vs Markdown differences on longer replies", () => {
+    const raw =
+      "First check the configuration file and then run the verification suite to confirm every single test passes cleanly.";
+    const entries: TimelineEntryLike[] = [
+      { timestamp: "2026-12-07T02:00:00Z", seqStart: 1, item: { type: "assistant_message", messageId: "a1", text: raw } },
+    ];
+    const dom =
+      "First check the configuration file and then run the verification suite to confirm every single test passes cleanly";
+    assert.equal(matchAssistantMarkdown(entries, dom), raw);
   });
 });

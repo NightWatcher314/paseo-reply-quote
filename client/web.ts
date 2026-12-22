@@ -13,19 +13,26 @@ interface DomRect {
 }
 interface DomElement {
   readonly parentElement: DomElement | null;
+  readonly previousElementSibling: DomElement | null;
+  readonly firstChild: DomNode | null;
+  readonly children: ArrayLike<DomElement>;
+  readonly childNodes: ArrayLike<DomNode>;
   readonly style: Record<string, string>;
   readonly offsetWidth: number;
   readonly offsetHeight: number;
   textContent: string | null;
+  innerHTML: string;
   closest(selector: string): DomElement | null;
   querySelector(selector: string): DomElement | null;
   querySelectorAll(selector: string): ArrayLike<DomElement>;
+  matches(selector: string): boolean;
   getClientRects(): ArrayLike<DomRect>;
   readonly tagName: string;
   getAttribute(name: string): string | null;
   setAttribute(name: string, value: string): void;
   contains(node: unknown): boolean;
   appendChild(child: DomElement): void;
+  insertBefore(child: DomElement, ref: DomElement | null): void;
   remove(): void;
   addEventListener(type: string, listener: (event: DomEvent) => void): void;
 }
@@ -78,10 +85,16 @@ interface DomDocument {
   readonly body: DomElement;
   readonly activeElement: unknown;
   createElement(tag: string): DomElement;
+  createElementNS(namespace: string, tag: string): DomElement;
   getSelection(): DomSelection | null;
+  querySelectorAll(selector: string): ArrayLike<DomElement>;
   execCommand(command: string, showUi: boolean, value: string): boolean;
   addEventListener(type: string, listener: DomListener, capture?: boolean): void;
   removeEventListener(type: string, listener: DomListener, capture?: boolean): void;
+}
+interface DomMutationObserver {
+  observe(target: DomElement, options: { childList?: boolean; subtree?: boolean }): void;
+  disconnect(): void;
 }
 interface DomWindow {
   readonly innerWidth: number;
@@ -94,9 +107,19 @@ interface DomWindow {
 declare const document: DomDocument;
 declare const window: DomWindow;
 declare const Event: new (type: string, init: { bubbles: boolean }) => unknown;
+declare const MutationObserver: new (callback: () => void) => DomMutationObserver;
 
 /** Chat text Paseo renders itself. Rows drawn by other plugins keep their own selection tools. */
 const MESSAGE_SELECTOR = '[data-testid="assistant-message"], [data-testid="user-message"]';
+const ASSISTANT_MESSAGE_SELECTOR = '[data-testid="assistant-message"]';
+const USER_MESSAGE_SELECTOR = '[data-testid="user-message"]';
+const TURN_FOOTER_SELECTOR = '[data-testid="turn-footer"]';
+const TURN_WORKING_SELECTOR = '[data-testid="turn-working-indicator"]';
+const TURN_FORK_TRIGGER_SELECTOR = '[data-testid="assistant-fork-menu-trigger"]';
+const TURN_METRICS_TRIGGER_SELECTOR = '[data-testid="turn-metrics-trigger"]';
+const TURN_QUOTE_ATTR = "data-reply-quote-turn-btn";
+const TURN_QUOTE_SELECTOR = `[${TURN_QUOTE_ATTR}="true"]`;
+const SVG_NS = "http://www.w3.org/2000/svg";
 const AGENT_TAB_SELECTOR = '[data-testid^="workspace-tab-agent_"][aria-selected="true"]';
 const AGENT_TAB_PREFIX = "workspace-tab-agent_";
 /** Paseo marks its composer input with `dataSet={{ composerInput: "" }}`. */
@@ -120,7 +143,16 @@ export interface SelectionQuoteHandlers {
   text(key: BarText): string;
 }
 
-export type BarText = "quote" | "copy" | "quoted" | "copied" | "noComposer";
+export type BarText = "quote" | "quoteTurn" | "copy" | "quoted" | "copied" | "noComposer";
+
+export interface TurnQuoteHandlers {
+  /** Attempts to resolve the exact raw Markdown of the reply from Paseo's timeline. */
+  resolveMarkdown(agentId: string | null, domText: string): Promise<string | null>;
+  /** Fallback composer insertion when no visible composer sits beside the turn footer. */
+  quote(text: string, agentId: string | null, followUp: string): Promise<boolean>;
+  copy(text: string): Promise<void>;
+  text(key: BarText): string;
+}
 
 interface BarItem {
   readonly label: string;
@@ -411,6 +443,8 @@ function serializeFragment(root: { readonly childNodes: ArrayLike<DomNode> }): s
     const el = node as unknown as DomElement;
     if (tag === "BR") {
       out += "\n";
+    } else if (tag === "HR") {
+      out += "\n\n---\n\n";
     } else if (tag === "PRE") {
       const codeEl = el.querySelector("code") ?? el;
       const body = (codeEl.textContent ?? "").replace(/^\n+|\n+$/g, "");
@@ -418,9 +452,40 @@ function serializeFragment(root: { readonly childNodes: ArrayLike<DomNode> }): s
     } else if (tag === "CODE") {
       const body = el.textContent ?? "";
       out += body.includes("\n") ? wrapFencedCode(body.replace(/^\n+|\n+$/g, ""), codeLanguageOf(el)) : wrapInlineCode(body);
+    } else if (/^H[1-6]$/.test(tag)) {
+      const inner = serializeFragment(node).trim();
+      if (inner) {
+        if (out && !out.endsWith("\n")) out += "\n";
+        out += `${"#".repeat(Number(tag[1]))} ${inner}\n\n`;
+      }
+    } else if (tag === "LI") {
+      const inner = serializeFragment(node).trim();
+      if (inner) {
+        if (out && !out.endsWith("\n")) out += "\n";
+        out += `- ${inner}\n`;
+      }
+    } else if (tag === "BLOCKQUOTE") {
+      const inner = serializeFragment(node).trim();
+      if (inner) {
+        if (out && !out.endsWith("\n")) out += "\n";
+        out += `${toBlockquote(inner)}\n\n`;
+      }
+    } else if (tag === "STRONG" || tag === "B") {
+      const inner = serializeFragment(node);
+      out += inner.trim() ? `**${inner}**` : inner;
+    } else if (tag === "EM" || tag === "I") {
+      const inner = serializeFragment(node);
+      out += inner.trim() ? `*${inner}*` : inner;
+    } else if (tag === "DEL" || tag === "S") {
+      const inner = serializeFragment(node);
+      out += inner.trim() ? `~~${inner}~~` : inner;
+    } else if (tag === "A") {
+      const label = serializeFragment(node).trim();
+      const href = el.getAttribute("href")?.trim();
+      out += href && label && /^https?:\/\//i.test(href) ? `[${label}](${href})` : serializeFragment(node);
     } else {
       const inner = serializeFragment(node);
-      if (/^(P|DIV|LI|BLOCKQUOTE|H[1-6]|TR)$/.test(tag)) {
+      if (/^(P|DIV|TR)$/.test(tag)) {
         if (out && !out.endsWith("\n")) out += "\n";
         out += inner;
         if (inner && !inner.endsWith("\n")) out += "\n";
@@ -570,4 +635,220 @@ function notify(message: string): void {
     element.remove();
     if (toast === element) toast = null;
   }, 1800);
+}
+
+const TIMING_LABEL_SELECTOR = '[data-testid="turn-footer-timing-label"]';
+
+/**
+ * Web and desktop: injects a compact Quote icon button into each completed turn's footer row
+ * beside Copy, Fork, and Metrics. Resolves the raw Markdown from Paseo's timeline when matched
+ * and falls back to serializing the rendered DOM message without touching the clipboard.
+ * Returns cleanup; a no-op on iOS and Android.
+ */
+export function installTurnQuoteButtons(handlers: TurnQuoteHandlers): () => void {
+  if (Platform.OS !== "web" || typeof document === "undefined" || typeof MutationObserver === "undefined") {
+    return () => {};
+  }
+
+  let stopped = false;
+  let frame: number | null = null;
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+
+  const inject = (footer: DomElement) => {
+    if (footer.querySelector(TURN_WORKING_SELECTOR) || footer.querySelector(TURN_QUOTE_SELECTOR)) return;
+    const messageEl = findTurnAssistantMessage(footer);
+    if (!messageEl) return;
+    const actionsRow = findFooterActionsRow(footer);
+    if (!actionsRow) return;
+
+    const button = document.createElement("div");
+    button.setAttribute("role", "button");
+    button.setAttribute("tabindex", "0");
+    button.setAttribute(TURN_QUOTE_ATTR, "true");
+    button.setAttribute("aria-label", handlers.text("quoteTurn"));
+    button.setAttribute("title", handlers.text("quoteTurn"));
+    Object.assign(button.style, {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      width: "22px",
+      height: "22px",
+      borderRadius: "6px",
+      cursor: "pointer",
+      color: "var(--colors-foreground-muted)",
+      flexShrink: "0",
+    });
+
+    const quoteIcon = createSvgIcon([
+      { tag: "path", attrs: { d: "M17 6H3" } },
+      { tag: "path", attrs: { d: "M21 12H8" } },
+      { tag: "path", attrs: { d: "M21 18H8" } },
+      { tag: "path", attrs: { d: "M3 12v6" } },
+    ]);
+    const checkIcon = createSvgIcon([{ tag: "path", attrs: { d: "M20 6 9 17l-5-5" } }]);
+    button.appendChild(quoteIcon);
+
+    const showCopiedState = () => {
+      quoteIcon.remove();
+      if (!button.contains(checkIcon)) button.appendChild(checkIcon);
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        if (stopped) return;
+        checkIcon.remove();
+        if (!button.contains(quoteIcon)) button.appendChild(quoteIcon);
+      }, 1200);
+      timers.add(timer);
+    };
+
+    button.addEventListener("mouseenter", () => {
+      button.style.color = "var(--colors-foreground)";
+    });
+    button.addEventListener("mouseleave", () => {
+      button.style.color = "var(--colors-foreground-muted)";
+    });
+    button.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    button.addEventListener("mouseup", (event) => event.stopPropagation());
+
+    const triggerQuote = async () => {
+      const targetMsg = findTurnAssistantMessage(footer) ?? messageEl;
+      const domText = (targetMsg.textContent ?? "").trim();
+      if (!domText) return;
+      const agentId = agentIdOf(footer);
+      let markdown: string | null = null;
+      try {
+        markdown = await handlers.resolveMarkdown(agentId, domText);
+      } catch {
+        markdown = null;
+      }
+      if (stopped) return;
+      const text = (markdown?.trim() || serializeFragment(targetMsg).trim() || domText).trim();
+      if (!text) return;
+      if (insertIntoComposer(text, footer, "") || (await handlers.quote(text, agentId, ""))) {
+        showCopiedState();
+        notify(handlers.text("quoted"));
+      } else {
+        await handlers.copy(toBlockquote(text));
+        notify(handlers.text("noComposer"));
+      }
+    };
+
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void triggerQuote();
+    });
+    button.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      event.stopPropagation();
+      void triggerQuote();
+    });
+
+    // Place right after Copy when Copy precedes Fork/Metrics; otherwise append to actions row.
+    const anchor = findAnchorAfterCopy(actionsRow);
+    actionsRow.insertBefore(button, anchor);
+  };
+
+  const scan = () => {
+    frame = null;
+    if (stopped) return;
+    const footers = Array.from(document.querySelectorAll(TURN_FOOTER_SELECTOR));
+    for (const footer of footers) {
+      inject(footer);
+    }
+  };
+
+  const scheduleScan = () => {
+    if (stopped || frame !== null) return;
+    frame = window.requestAnimationFrame(scan);
+  };
+
+  const observer = new MutationObserver(scheduleScan);
+  observer.observe(document.body, { childList: true, subtree: true });
+  scan();
+
+  return () => {
+    stopped = true;
+    observer.disconnect();
+    if (frame !== null) window.cancelAnimationFrame(frame);
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
+    for (const button of Array.from(document.querySelectorAll(TURN_QUOTE_SELECTOR))) {
+      button.remove();
+    }
+  };
+}
+
+function createSvgIcon(shapes: readonly { tag: string; attrs: Record<string, string> }[]): DomElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  Object.assign(svg.style, { display: "block", pointerEvents: "none" });
+  for (const shape of shapes) {
+    const el = document.createElementNS(SVG_NS, shape.tag);
+    for (const [k, v] of Object.entries(shape.attrs)) el.setAttribute(k, v);
+    svg.appendChild(el);
+  }
+  return svg;
+}
+
+function findFooterActionsRow(footer: DomElement): DomElement | null {
+  const buttons = Array.from(footer.querySelectorAll('[role="button"]'));
+  for (const button of buttons) {
+    if (button.querySelector(TIMING_LABEL_SELECTOR)) continue;
+    if (button.getAttribute(TURN_QUOTE_ATTR) === "true") continue;
+    // Skip deeply nested button triggers like Fork's DropdownMenu wrapper; prefer the row holding Copy.
+    const parent = button.parentElement;
+    if (!parent || !footer.contains(parent)) continue;
+    if (
+      button.getAttribute("data-testid") === "assistant-fork-menu-trigger" ||
+      button.getAttribute("data-testid") === "turn-metrics-trigger"
+    ) {
+      // Walk up only if the parent itself doesn't contain another footer action.
+      let row: DomElement | null = parent;
+      while (row && row !== footer) {
+        if (row.children.length >= 2) return row;
+        row = row.parentElement;
+      }
+      return parent;
+    }
+    return parent;
+  }
+  return null;
+}
+
+function findAnchorAfterCopy(actionsRow: DomElement): DomElement | null {
+  const children = Array.from(actionsRow.children);
+  if (children.length === 0) return null;
+  // Insert right after the first action (Copy) so order is: Copy, Quote, Fork, Metrics.
+  return children.length > 1 ? children[1] : null;
+}
+
+function findTurnAssistantMessage(footer: DomElement): DomElement | null {
+  let cursor: DomElement | null = footer;
+  for (let depth = 0; depth < 5 && cursor; depth++) {
+    let sibling = cursor.previousElementSibling;
+    while (sibling) {
+      if (sibling.matches(TURN_FOOTER_SELECTOR) || sibling.querySelector(TURN_FOOTER_SELECTOR)) return null;
+      if (sibling.matches(ASSISTANT_MESSAGE_SELECTOR)) return sibling;
+      const nested = Array.from(sibling.querySelectorAll(ASSISTANT_MESSAGE_SELECTOR));
+      if (nested.length > 0) return nested[nested.length - 1];
+      if (sibling.matches(USER_MESSAGE_SELECTOR) || sibling.querySelector(USER_MESSAGE_SELECTOR)) return null;
+      sibling = sibling.previousElementSibling;
+    }
+    const parent: DomElement | null = cursor.parentElement;
+    if (!parent || parent.querySelector(COMPOSER_SELECTOR)) return null;
+    cursor = parent;
+  }
+  return null;
 }

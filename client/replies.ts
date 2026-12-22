@@ -263,3 +263,50 @@ export function buildOutlineEntry(reply: Reply): OutlineEntry {
     searchText: parts.join(" ").toLowerCase(),
   };
 }
+
+/** Collapses whitespace and strips Markdown markers so rendered DOM text matches raw Markdown reliably. */
+export function normalizeMatchText(text: string): string {
+  return text.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function markdownToMatchText(markdown: string): string {
+  const blocks = splitBlocks(markdown);
+  return normalizeMatchText(blocks.map((block) => displayText(block)).join(" "));
+}
+
+/**
+ * Finds the raw Markdown of an `assistant_message` in `entries` whose rendered plain text matches
+ * `domText`. Checks newest entries first so repeated short replies resolve to the latest turn.
+ */
+export function matchAssistantMarkdown(
+  entries: readonly TimelineEntryLike[],
+  domText: string,
+): string | null {
+  const target = normalizeMatchText(domText);
+  if (!target) return null;
+
+  let bestPartial: { markdown: string; score: number } | null = null;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const item = entries[i].item;
+    if (item.type !== "assistant_message" || !item.text?.trim()) continue;
+    const raw = item.text.trim();
+    const candidate = markdownToMatchText(raw);
+    if (!candidate) continue;
+    if (candidate === target) return raw;
+
+    // Tolerance for minor DOM vs Markdown differences (links, math, table borders, inline icons).
+    const minLen = Math.min(target.length, candidate.length);
+    const maxLen = Math.max(target.length, candidate.length);
+    if (minLen >= 24 && minLen / maxLen >= 0.72) {
+      const prefix = target.slice(0, Math.min(48, minLen));
+      const suffix = target.slice(Math.max(0, target.length - Math.min(48, minLen)));
+      if (candidate.startsWith(prefix) || candidate.includes(prefix) || candidate.endsWith(suffix)) {
+        const score = minLen / maxLen;
+        if (!bestPartial || score > bestPartial.score) {
+          bestPartial = { markdown: raw, score };
+        }
+      }
+    }
+  }
+  return bestPartial?.markdown ?? null;
+}

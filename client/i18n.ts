@@ -17,6 +17,7 @@ export const messages = defineTranslations({
       },
       bar: {
         quote: "Quote",
+        quoteTurn: "Quote reply",
         copy: "Copy",
         quoted: "Quoted in the composer",
         copied: "Copied",
@@ -90,6 +91,8 @@ export const messages = defineTranslations({
         entryHeaderHint: "Icon button in the chat top bar. Takes no composer space.",
         entryPill: "Composer pill",
         entryPillHint: "Show the Quote pill above the composer, same as mobile.",
+        turnQuoteButton: "Quote button on each reply",
+        turnQuoteButtonHint: "Add a quick Quote icon beside Copy and Fork under completed replies on desktop and web.",
         shortcutsTitle: "Selection bar shortcuts",
         shortcutsEnabled: "Enable keyboard shortcuts",
         shortcutsEnabledHint: "Active only while the floating bar is visible and no input has focus.",
@@ -168,6 +171,7 @@ export const messages = defineTranslations({
       },
       bar: {
         quote: "引用",
+        quoteTurn: "引用整条回复",
         copy: "复制",
         quoted: "已引用到输入框",
         copied: "已复制",
@@ -237,6 +241,8 @@ export const messages = defineTranslations({
         entryHeaderHint: "显示在对话右上角顶栏，完全不占输入框空间。",
         entryPill: "输入框上方胶囊",
         entryPillHint: "在输入框上方显示「引用」胶囊，与移动端一致。",
+        turnQuoteButton: "回复底部显示「引用」按钮",
+        turnQuoteButtonHint: "在桌面端和网页端每条已完成回复的复制/分叉旁显示一键引用图标。",
         shortcutsTitle: "划词悬浮条快捷键",
         shortcutsEnabled: "启用键盘快捷键",
         shortcutsEnabledHint: "仅在悬浮条显示且焦点不在输入框时生效，不影响正常打字。",

@@ -5,6 +5,7 @@ import {
   normalizeShortcutKey,
   resolveDesktopEntry,
   resolveShortcuts,
+  resolveTurnQuoteButton,
 } from "../shared/settings.ts";
 
 describe("resolveDesktopEntry", () => {
@@ -13,6 +14,14 @@ describe("resolveDesktopEntry", () => {
     assert.equal(resolveDesktopEntry({ showPillOnDesktop: true }), "pill");
     assert.equal(resolveDesktopEntry({ showPillOnDesktop: true, desktopEntry: "header" }), "header");
     assert.equal(resolveDesktopEntry({ showPillOnDesktop: true, desktopEntry: "none" }), "none");
+  });
+});
+
+describe("resolveTurnQuoteButton", () => {
+  it("defaults to true when unset and honors explicit false", () => {
+    assert.equal(resolveTurnQuoteButton({}), true);
+    assert.equal(resolveTurnQuoteButton({ turnQuoteButton: true }), true);
+    assert.equal(resolveTurnQuoteButton({ turnQuoteButton: false }), false);
   });
 });
 

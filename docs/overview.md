@@ -7,6 +7,7 @@ This document describes what the plugin consists of and how its parts connect. U
 Reply Quote (`paseo-reply-quote`) is a [Paseo](https://paseo.sh) plugin for people who chat with agents in the Paseo app. It inserts an excerpt of an agent reply into that chat's composer as a Markdown blockquote, optionally followed by a saved follow-up phrase. It has two entry surfaces:
 
 - a floating selection bar over highlighted chat text (web and desktop only);
+- a per-turn Quote icon button beside Copy and Fork in each completed reply's footer row (web and desktop only, on by default, toggleable in settings);
 - a quote sheet that lists replies as selectable blocks (always on iOS and Android through a composer pill; optional on web and desktop through a header button or composer pill, and through the `open-sheet` action).
 
 The plugin manifest `paseo-plugin.json` requires Paseo `>=0.18.2`. The code probes the host at start and uses newer APIs when they exist (see [Host capabilities](#host-capabilities)).
@@ -19,7 +20,7 @@ The plugin manifest `paseo-plugin.json` requires Paseo `>=0.18.2`. The code prob
 | `index.server.ts` | Server entry. Registers the `quote` settings definition with the Paseo host and nothing else. |
 | `index.client.tsx` | Client entry. Detects host capabilities and registers every contribution: settings screen, composer pill, header buttons, selection bar, actions, keybindings and the Command Center item. Returns one cleanup that removes them all. |
 | `shared/settings.ts` | The `quote` settings definition (zod schema, scope `host`, version 1) and the helpers that resolve stored values into effective ones. Imported by both entries. |
-| `client/web.ts` | Selection bar for web and desktop, built with plain DOM outside React. Finds the selected message, rebuilds Markdown for code selections, handles shortcut keys, and writes into the composer. A no-op on iOS and Android. |
+| `client/web.ts` | Selection bar and per-turn footer Quote button for web and desktop, built with plain DOM outside React. Finds the selected or completed reply, resolves raw Markdown or serializes DOM fallback, handles shortcut keys, and writes into the composer. A no-op on iOS and Android. |
 | `client/quote-sheet.tsx` | The quote sheet React Native component: loads timeline pages, renders blocks, tracks selection across turns, and inserts or copies the result. Used as a popover and as a modal. |
 | `client/replies.ts` | Pure functions that group timeline entries into turns (`collectReplies`) and merge older or newer pages. |
 | `client/blocks.ts` | Pure Markdown functions: split a reply into quotable blocks, sentences and code lines; join selected blocks; build the blockquote; append it to an existing draft. |
@@ -41,7 +42,13 @@ There is no `server/` directory and no build output: Paseo loads the TypeScript 
 3. On Quote or a phrase, `web.ts` first writes into the nearest visible `[data-composer-input]` field, walking up from the selected message so split panes and tabs route to their own chat. If no such field is found it calls back into `index.client.tsx`, which resolves a composer with `client.composers({ agentId })` (agent id read from the selected workspace tab's `data-testid`) or the focused composer, and calls `insertQuote`. If that also fails, the quote goes to the clipboard and the bar says so.
 4. Each time the bar opens it triggers a settings re-read over `settingsRpc(quoteSettings.id).read`, so phrases, shortcuts and the desktop entry follow the saved settings. Saving in the settings screen on web applies the new values immediately through `onSettingsApplied`.
 
-The selection bar depends on Paseo's DOM markers (`data-testid` values and `data-composer-input`), not only on the plugin API.
+The selection bar and per-turn footer Quote button depend on Paseo's DOM markers (`data-testid` values and `data-composer-input`), not only on the plugin API.
+
+### Per-turn footer Quote button (web and desktop)
+
+1. When `Platform.OS === "web"` and `turnQuoteButton` is enabled (default `true`), `installTurnQuoteButtons` (`client/web.ts`) observes `document.body` via `MutationObserver` (throttled with `requestAnimationFrame`) and injects a compact Quote icon button into each completed `[data-testid="turn-footer"]` row beside Copy and Fork. Running turns (`[data-testid="turn-working-indicator"]`) and turns without a preceding `[data-testid="assistant-message"]` are skipped.
+2. On click (or Enter/Space), it reads the turn's preceding `[data-testid="assistant-message"]`, calls `matchAssistantMarkdown` (`client/replies.ts`) against `paseo.agents.ref(agentId).timeline.refetch` to recover exact raw Markdown without touching the clipboard, and falls back to DOM-to-Markdown serialization (`serializeFragment`) when unmatched.
+3. The result is inserted into the nearest visible composer via `insertIntoComposer`, falling back to `client.composers` and then the clipboard, matching the selection bar behavior.
 
 ### Quote sheet
 
@@ -73,7 +80,7 @@ The selection bar depends on Paseo's DOM markers (`data-testid` values and `data
 
 | Data | Where it lives | Owner |
 | --- | --- | --- |
-| Plugin settings `quote`: `followUps` (max 9), `desktopEntry`, `shortcuts` (`enabled`, `quoteKey`, `copyKey`, `phraseDigits`), `showPillOnDesktop` | Paseo host plugin settings, scope `host`; shared by every client of that host | Paseo host; schema in `shared/settings.ts` |
+| Plugin settings `quote`: `followUps` (max 9), `desktopEntry`, `turnQuoteButton`, `shortcuts` (`enabled`, `quoteKey`, `copyKey`, `phraseDigits`), `showPillOnDesktop` | Paseo host plugin settings, scope `host`; shared by every client of that host | Paseo host; schema in `shared/settings.ts` |
 | Agent timelines | Paseo host; read through the app's own connection | Paseo |
 | Loaded replies per agent | In-memory cache in `client/quote-sheet.tsx`, keyed by host id and agent id, per app session | This plugin |
 | Quote text | The composer draft, until the user sends it | Paseo composer |

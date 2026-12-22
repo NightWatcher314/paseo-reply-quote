@@ -42,6 +42,8 @@ export const quoteSettings = defineSettings({
     showPillOnDesktop: z.boolean().default(false),
     desktopEntry: DesktopEntrySchema.optional(),
     shortcuts: ShortcutsSchema.optional(),
+    /** Show a quick Quote button in each completed turn's footer row on desktop/web. */
+    turnQuoteButton: z.boolean().optional(),
   }),
 });
 
@@ -60,6 +62,11 @@ export function resolveDesktopEntry(values: {
 }): DesktopEntry {
   if (values.desktopEntry) return values.desktopEntry;
   return values.showPillOnDesktop ? "pill" : "none";
+}
+
+/** Whether the desktop/web per-turn footer quote button is enabled (default true). */
+export function resolveTurnQuoteButton(values: { turnQuoteButton?: boolean }): boolean {
+  return values.turnQuoteButton ?? true;
 }
 
 /**

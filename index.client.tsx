@@ -14,6 +14,7 @@ import { Platform } from "react-native";
 import { defaultFollowUps, messages } from "./client/i18n";
 import { insertQuote } from "./client/insert";
 import { QuoteSheet } from "./client/quote-sheet";
+import { matchAssistantMarkdown } from "./client/replies";
 import { FollowUpSettings, type AppliedSettings } from "./client/settings-screen";
 import {
   createSheetModalStore,
@@ -23,12 +24,13 @@ import {
   type HostCapabilities,
   type SheetModalStore,
 } from "./client/sheet-host";
-import { installSelectionQuote } from "./client/web";
+import { installSelectionQuote, installTurnQuoteButtons } from "./client/web";
 import {
   DEFAULT_SHORTCUTS,
   quoteSettings,
   resolveDesktopEntry,
   resolveShortcuts,
+  resolveTurnQuoteButton,
   usableFollowUps,
   type DesktopEntry,
   type FollowUp,
@@ -78,9 +80,49 @@ export default function contribute(client: PluginClientContext) {
 
   let stopped = false;
   let currentDesktopEntry: DesktopEntry = "none";
+  let currentTurnQuoteButton: boolean | null = null;
   let removeHeaderButtons: (() => void) | null = null;
   let removeLegacyDesktopPills: (() => void) | null = null;
+  let removeTurnQuoteButtons: (() => void) | null = null;
   let applyWebSettings: ((applied: AppliedSettings) => void) | null = null;
+
+  const quoteComposer = async (text: string, agentId: string | null, followUp: string) => {
+    const [composer] = agentId ? client.composers({ agentId }) : client.composers({ focused: true });
+    if (!composer) return false;
+    await insertQuote(composer, text, followUp);
+    return true;
+  };
+
+  const resolveReplyMarkdown = async (agentId: string | null, domText: string): Promise<string | null> => {
+    if (!agentId) return null;
+    try {
+      const page = await client.paseo.agents.ref(agentId).timeline.refetch({
+        direction: "tail",
+        limit: 40,
+        projection: "projected",
+        wholeTurns: true,
+      });
+      if (page.error || !page.entries.length) return null;
+      return matchAssistantMarkdown(page.entries, domText);
+    } catch {
+      return null;
+    }
+  };
+
+  const setTurnQuoteButton = (enabled: boolean) => {
+    if (stopped || Platform.OS !== "web" || enabled === currentTurnQuoteButton) return;
+    currentTurnQuoteButton = enabled;
+    removeTurnQuoteButtons?.();
+    removeTurnQuoteButtons = null;
+    if (enabled) {
+      removeTurnQuoteButtons = installTurnQuoteButtons({
+        resolveMarkdown: resolveReplyMarkdown,
+        quote: quoteComposer,
+        copy: copyText,
+        text: (key) => client.i18n.t(messages, `bar.${key}`),
+      });
+    }
+  };
 
   const setDesktopEntry = (entry: DesktopEntry) => {
     if (stopped || entry === currentDesktopEntry) return;
@@ -106,6 +148,7 @@ export default function contribute(client: PluginClientContext) {
         Platform.OS === "web"
           ? (applied) => {
               setDesktopEntry(applied.desktopEntry);
+              setTurnQuoteButton(applied.turnQuoteButton);
               applyWebSettings?.(applied);
             }
           : undefined
@@ -125,11 +168,12 @@ export default function contribute(client: PluginClientContext) {
     ? contributeDeclarativePill(client, caps, desktopEntryStore, modalStore)
     : () => {};
 
-  // Web and desktop quote from a bar that pops up over selected chat text, and can optionally
-  // enable a header button or composer pill from settings. Phones and tablets always use the pill.
+  // Web and desktop quote from a bar that pops up over selected chat text, plus a Quote button
+  // under each completed reply (toggleable in settings), and optional header/pill sheet entries.
+  if (Platform.OS === "web") setTurnQuoteButton(true);
   const removeQuoting =
     Platform.OS === "web"
-      ? contributeSelectionBar(client, setDesktopEntry, (fn) => {
+      ? contributeSelectionBar(client, quoteComposer, setDesktopEntry, setTurnQuoteButton, (fn) => {
           applyWebSettings = fn;
         })
       : useDeclarativePill
@@ -139,6 +183,8 @@ export default function contribute(client: PluginClientContext) {
   return () => {
     stopped = true;
     applyWebSettings = null;
+    removeTurnQuoteButtons?.();
+    removeTurnQuoteButtons = null;
     removeHeaderButtons?.();
     removeHeaderButtons = null;
     removeLegacyDesktopPills?.();
@@ -319,7 +365,9 @@ function contributeDeclarativePill(
 
 function contributeSelectionBar(
   client: PluginClientContext,
+  quote: (text: string, agentId: string | null, followUp: string) => Promise<boolean>,
   setDesktopEntry: (entry: DesktopEntry) => void,
+  setTurnQuoteButton: (enabled: boolean) => void,
   registerApply: (fn: (applied: AppliedSettings) => void) => void,
 ) {
   // The bar is plain DOM outside React, so it keeps the last settings read and rereads them each
@@ -346,6 +394,7 @@ function contributeSelectionBar(
         savedFollowUps = parsed.data.followUps ?? null;
         savedShortcuts = resolveShortcuts(parsed.data.shortcuts);
         setDesktopEntry(resolveDesktopEntry(parsed.data));
+        setTurnQuoteButton(resolveTurnQuoteButton(parsed.data));
       })
       .catch(() => {
         // Keep the settings already loaded.
@@ -356,12 +405,7 @@ function contributeSelectionBar(
   };
   refresh();
   return installSelectionQuote({
-    async quote(text, agentId, followUp) {
-      const [composer] = agentId ? client.composers({ agentId }) : client.composers({ focused: true });
-      if (!composer) return false;
-      await insertQuote(composer, text, followUp);
-      return true;
-    },
+    quote,
     copy: copyText,
     followUps: () => usableFollowUps(savedFollowUps ?? defaultFollowUps(t)),
     shortcuts: () => savedShortcuts,
