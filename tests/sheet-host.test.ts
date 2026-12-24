@@ -52,6 +52,9 @@ describe("resolveSheetLayout", () => {
     assert.equal(layout.showTopQuickInsert, false);
     assert.equal(layout.sheetStyle.flex, 1);
     assert.equal(layout.sheetStyle.paddingHorizontal, 14);
+    // The reply list is the sheet's only ScrollView, so the host sizes the sheet from it and long
+    // replies scroll inside it; the phrase list grows the footer instead of adding a second one.
+    assert.equal(layout.phraseListScrolls, false);
   });
 
   it("preserves single-scroll fallback on Paseo <= 0.19 compact sheets", () => {
@@ -79,6 +82,7 @@ describe("resolveSheetLayout", () => {
     assert.equal(layout.sheetStyle.width, RAW_DESKTOP_POPOVER_WIDTH);
     assert.equal(layout.sheetStyle.height, RAW_DESKTOP_POPOVER_HEIGHT);
     assert.equal(layout.sheetStyle.paddingHorizontal, 12);
+    assert.equal(layout.phraseListScrolls, true);
   });
 
   it("fills desktop Modal canvas when opened via shortcut or Command Center", () => {

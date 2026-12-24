@@ -107,6 +107,12 @@ export interface SheetLayoutResolution {
   readonly reverseOutlineOrder: boolean;
   /** True only on legacy <= 0.19 compact sheets where the bottom footer can scroll off-screen. */
   readonly showTopQuickInsert: boolean;
+  /**
+   * True when the follow-up phrase list in the insert menu gets its own ScrollView. Off on compact
+   * layouts: there the sheet sizes itself from the one ScrollView it holds, and a second one in the
+   * footer would be measured in its place, so the list grows the footer instead.
+   */
+  readonly phraseListScrolls: boolean;
   /** Root container style for QuoteSheet. */
   readonly sheetStyle: ViewStyle;
 }
@@ -174,6 +180,7 @@ export function resolveSheetLayout(input: {
     useOwnScroll,
     reverseOutlineOrder: compact && !boundedCanvas,
     showTopQuickInsert: compact && !boundedCanvas,
+    phraseListScrolls: useOwnScroll && !compact,
     sheetStyle,
   };
 }

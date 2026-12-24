@@ -626,7 +626,7 @@ function QuoteSheetBody({
     });
   }, [reply, stepsOpen, unitsOf, normalizedQuery, matchesFilter]);
   const { height: windowHeight } = useWindowDimensions();
-  const { useOwnScroll, reverseOutlineOrder, showTopQuickInsert, sheetStyle } = useMemo(
+  const { useOwnScroll, reverseOutlineOrder, showTopQuickInsert, phraseListScrolls, sheetStyle } = useMemo(
     () =>
       resolveSheetLayout({
         compact: layout.compact,
@@ -948,7 +948,7 @@ function QuoteSheetBody({
           >
             {t("sheet.followUpMenuTitle")}
           </Text>
-          {!useOwnScroll ? (
+          {!phraseListScrolls ? (
             <View style={{ gap: 2 }}>
               {followUps.map((followUp) => (
                 <Pressable
