@@ -1,6 +1,6 @@
 import { Platform } from "react-native";
-import type { FollowUp, ShortcutsConfig } from "../shared/settings";
 import { toBlockquote, wrapFencedCode } from "./blocks";
+import type { WebQuoteMember, WebQuoteRegistry } from "./web-registry";
 
 // This plugin typechecks without the DOM library. Declare only what this module uses.
 interface DomRect {
@@ -122,37 +122,12 @@ const TURN_QUOTE_SELECTOR = `[${TURN_QUOTE_ATTR}="true"]`;
 const SVG_NS = "http://www.w3.org/2000/svg";
 const AGENT_TAB_SELECTOR = '[data-testid^="workspace-tab-agent_"][aria-selected="true"]';
 const AGENT_TAB_PREFIX = "workspace-tab-agent_";
-/** Paseo marks its composer input with `dataSet={{ composerInput: "" }}`. */
+/**
+ * Paseo up to 0.21 marked its composer textarea with `dataSet={{ composerInput: "" }}`. Paseo 0.22
+ * replaced it with a rich-text editor without the marker, so there the plugin API inserts instead.
+ */
 const COMPOSER_SELECTOR = "[data-composer-input]";
 const GAP = 8;
-
-export interface SelectionQuoteHandlers {
-  /**
-   * Fallback when no composer is on screen beside the message: puts the quote in the agent's
-   * composer through the plugin API; false when there is none.
-   */
-  quote(text: string, agentId: string | null, followUp: string): Promise<boolean>;
-  copy(text: string): Promise<void>;
-  /** The follow-up buttons to show, as last loaded. */
-  followUps(): readonly FollowUp[];
-  /** Current desktop keyboard shortcut configuration. */
-  shortcuts(): ShortcutsConfig;
-  /** Called when the bar opens, to pick up edited follow-ups for the next time. */
-  refresh(): void;
-  /** Bar text in the app's current language. */
-  text(key: BarText): string;
-}
-
-export type BarText = "quote" | "quoteTurn" | "copy" | "quoted" | "copied" | "noComposer";
-
-export interface TurnQuoteHandlers {
-  /** Attempts to resolve the exact raw Markdown of the reply from Paseo's timeline. */
-  resolveMarkdown(agentId: string | null, domText: string): Promise<string | null>;
-  /** Fallback composer insertion when no visible composer sits beside the turn footer. */
-  quote(text: string, agentId: string | null, followUp: string): Promise<boolean>;
-  copy(text: string): Promise<void>;
-  text(key: BarText): string;
-}
 
 interface BarItem {
   readonly label: string;
@@ -171,11 +146,26 @@ interface Picked {
 }
 
 /**
- * Web and desktop: selecting chat text shows a small bar above the selection with Quote and Copy.
- * The bar follows the selection while the chat scrolls and goes away when the selection does.
- * Returns cleanup; a no-op on iOS and Android.
+ * Web and desktop: mounts the selection bar and the per-turn Quote buttons once for the window.
+ * Every installation of the plugin joins `registry`; each quote goes to the installation whose host
+ * runs the chat, and chats no installation owns get neither. Returns cleanup; a no-op on iOS and
+ * Android.
  */
-export function installSelectionQuote(handlers: SelectionQuoteHandlers): () => void {
+export function installWebQuote(registry: WebQuoteRegistry): () => void {
+  const stopSelection = installSelectionQuote(registry);
+  const stopTurns = installTurnQuoteButtons(registry);
+  return () => {
+    stopSelection();
+    stopTurns();
+  };
+}
+
+/**
+ * Selecting chat text shows a small bar above the selection with Quote and Copy, using the settings
+ * of the host that runs the chat. The bar follows the selection while the chat scrolls and goes
+ * away when the selection does.
+ */
+function installSelectionQuote(registry: WebQuoteRegistry): () => void {
   if (Platform.OS !== "web" || typeof document === "undefined") return () => {};
 
   let bar: DomElement | null = null;
@@ -207,30 +197,33 @@ export function installSelectionQuote(handlers: SelectionQuoteHandlers): () => v
     if (bar && frame === null) frame = window.requestAnimationFrame(place);
   };
 
-  const quote = async (picked: Picked, followUp: string) => {
+  const quote = async (owner: WebQuoteMember, picked: Picked, followUp: string) => {
     // No removeAllRanges here: focusing the composer already moved the selection into it, and
     // clearing the document selection then would also clear the composer's caret.
     if (
       insertIntoComposer(picked.text, picked.message, followUp) ||
-      (await handlers.quote(picked.text, picked.agentId, followUp))
+      (await owner.quote(picked.text, picked.agentId, followUp))
     ) {
-      notify(handlers.text("quoted"));
+      notify(owner.text("quoted"));
     } else {
-      await handlers.copy(followUp ? `${toBlockquote(picked.text)}\n\n${followUp}` : picked.text);
-      notify(handlers.text("noComposer"));
+      await owner.copy(followUp ? `${toBlockquote(picked.text)}\n\n${followUp}` : picked.text);
+      notify(owner.text("noComposer"));
     }
   };
 
   let items: readonly BarItem[] = [];
   const show = (picked: Picked) => {
     hide();
+    // A chat on a host without the plugin has no composer this plugin can reach: no bar there.
+    const handlers = registry.owner(picked.agentId);
+    if (!handlers) return;
     handlers.refresh();
     current = picked;
     const sc = handlers.shortcuts();
     const quoteKey = sc.enabled && sc.quoteKey ? sc.quoteKey : undefined;
     const copyKey = sc.enabled && sc.copyKey && sc.copyKey !== sc.quoteKey ? sc.copyKey : undefined;
     items = [
-      { label: handlers.text("quote"), key: quoteKey, run: () => quote(picked, "") },
+      { label: handlers.text("quote"), key: quoteKey, run: () => quote(handlers, picked, "") },
       {
         label: handlers.text("copy"),
         key: copyKey,
@@ -243,7 +236,7 @@ export function installSelectionQuote(handlers: SelectionQuoteHandlers): () => v
         label: followUp.label,
         key: sc.enabled && sc.phraseDigits ? String(index + 1) : undefined,
         divide: index === 0,
-        run: () => quote(picked, followUp.text),
+        run: () => quote(handlers, picked, followUp.text),
       })),
     ];
     bar = renderBar(items, hide);
@@ -640,12 +633,12 @@ function notify(message: string): void {
 const TIMING_LABEL_SELECTOR = '[data-testid="turn-footer-timing-label"]';
 
 /**
- * Web and desktop: injects a compact Quote icon button into each completed turn's footer row
- * beside Copy, Fork, and Metrics. Resolves the raw Markdown from Paseo's timeline when matched
- * and falls back to serializing the rendered DOM message without touching the clipboard.
- * Returns cleanup; a no-op on iOS and Android.
+ * Injects a compact Quote icon button into each completed turn's footer row beside Copy, Fork, and
+ * Metrics, for chats whose host has the plugin with the button turned on. Resolves the raw Markdown
+ * from Paseo's timeline when matched and falls back to serializing the rendered DOM message without
+ * touching the clipboard.
  */
-export function installTurnQuoteButtons(handlers: TurnQuoteHandlers): () => void {
+function installTurnQuoteButtons(registry: WebQuoteRegistry): () => void {
   if (Platform.OS !== "web" || typeof document === "undefined" || typeof MutationObserver === "undefined") {
     return () => {};
   }
@@ -654,8 +647,8 @@ export function installTurnQuoteButtons(handlers: TurnQuoteHandlers): () => void
   let frame: number | null = null;
   const timers = new Set<ReturnType<typeof setTimeout>>();
 
-  const inject = (footer: DomElement) => {
-    if (footer.querySelector(TURN_WORKING_SELECTOR) || footer.querySelector(TURN_QUOTE_SELECTOR)) return;
+  const inject = (footer: DomElement, handlers: WebQuoteMember) => {
+    if (footer.querySelector(TURN_WORKING_SELECTOR)) return;
     const messageEl = findTurnAssistantMessage(footer);
     if (!messageEl) return;
     const actionsRow = findFooterActionsRow(footer);
@@ -717,21 +710,22 @@ export function installTurnQuoteButtons(handlers: TurnQuoteHandlers): () => void
       const domText = (targetMsg.textContent ?? "").trim();
       if (!domText) return;
       const agentId = agentIdOf(footer);
+      const owner = registry.owner(agentId) ?? handlers;
       let markdown: string | null = null;
       try {
-        markdown = await handlers.resolveMarkdown(agentId, domText);
+        markdown = await owner.resolveMarkdown(agentId, domText);
       } catch {
         markdown = null;
       }
       if (stopped) return;
       const text = (markdown?.trim() || serializeFragment(targetMsg).trim() || domText).trim();
       if (!text) return;
-      if (insertIntoComposer(text, footer, "") || (await handlers.quote(text, agentId, ""))) {
+      if (insertIntoComposer(text, footer, "") || (await owner.quote(text, agentId, ""))) {
         showCopiedState();
-        notify(handlers.text("quoted"));
+        notify(owner.text("quoted"));
       } else {
-        await handlers.copy(toBlockquote(text));
-        notify(handlers.text("noComposer"));
+        await owner.copy(toBlockquote(text));
+        notify(owner.text("noComposer"));
       }
     };
 
@@ -752,12 +746,26 @@ export function installTurnQuoteButtons(handlers: TurnQuoteHandlers): () => void
     actionsRow.insertBefore(button, anchor);
   };
 
+  // DOM changes only add buttons to new footers. A registry change (an installation joining or
+  // leaving, or a setting toggled) also rechecks footers that already have one.
+  let recheck = false;
   const scan = () => {
     frame = null;
     if (stopped) return;
-    const footers = Array.from(document.querySelectorAll(TURN_FOOTER_SELECTOR));
-    for (const footer of footers) {
-      inject(footer);
+    const full = recheck;
+    recheck = false;
+    const owners = new Map<string | null, WebQuoteMember | null>();
+    const ownerOf = (agentId: string | null) => {
+      if (!owners.has(agentId)) owners.set(agentId, registry.owner(agentId));
+      return owners.get(agentId) ?? null;
+    };
+    for (const footer of Array.from(document.querySelectorAll(TURN_FOOTER_SELECTOR))) {
+      const existing = footer.querySelector(TURN_QUOTE_SELECTOR);
+      if (existing && !full) continue;
+      const owner = ownerOf(agentIdOf(footer));
+      const wanted = owner !== null && owner.turnQuoteButton();
+      if (existing && !wanted) existing.remove();
+      else if (!existing && owner && wanted) inject(footer, owner);
     }
   };
 
@@ -768,10 +776,15 @@ export function installTurnQuoteButtons(handlers: TurnQuoteHandlers): () => void
 
   const observer = new MutationObserver(scheduleScan);
   observer.observe(document.body, { childList: true, subtree: true });
+  const stopListening = registry.onChange(() => {
+    recheck = true;
+    scheduleScan();
+  });
   scan();
 
   return () => {
     stopped = true;
+    stopListening();
     observer.disconnect();
     if (frame !== null) window.cancelAnimationFrame(frame);
     for (const timer of timers) clearTimeout(timer);

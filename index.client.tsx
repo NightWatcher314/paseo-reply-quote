@@ -24,7 +24,8 @@ import {
   type HostCapabilities,
   type SheetModalStore,
 } from "./client/sheet-host";
-import { installSelectionQuote, installTurnQuoteButtons } from "./client/web";
+import { installWebQuote } from "./client/web";
+import { joinWebQuote, type WebQuoteMember } from "./client/web-registry";
 import {
   DEFAULT_SHORTCUTS,
   quoteSettings,
@@ -80,49 +81,8 @@ export default function contribute(client: PluginClientContext) {
 
   let stopped = false;
   let currentDesktopEntry: DesktopEntry = "none";
-  let currentTurnQuoteButton: boolean | null = null;
   let removeHeaderButtons: (() => void) | null = null;
   let removeLegacyDesktopPills: (() => void) | null = null;
-  let removeTurnQuoteButtons: (() => void) | null = null;
-  let applyWebSettings: ((applied: AppliedSettings) => void) | null = null;
-
-  const quoteComposer = async (text: string, agentId: string | null, followUp: string) => {
-    const [composer] = agentId ? client.composers({ agentId }) : client.composers({ focused: true });
-    if (!composer) return false;
-    await insertQuote(composer, text, followUp);
-    return true;
-  };
-
-  const resolveReplyMarkdown = async (agentId: string | null, domText: string): Promise<string | null> => {
-    if (!agentId) return null;
-    try {
-      const page = await client.paseo.agents.ref(agentId).timeline.refetch({
-        direction: "tail",
-        limit: 40,
-        projection: "projected",
-        wholeTurns: true,
-      });
-      if (page.error || !page.entries.length) return null;
-      return matchAssistantMarkdown(page.entries, domText);
-    } catch {
-      return null;
-    }
-  };
-
-  const setTurnQuoteButton = (enabled: boolean) => {
-    if (stopped || Platform.OS !== "web" || enabled === currentTurnQuoteButton) return;
-    currentTurnQuoteButton = enabled;
-    removeTurnQuoteButtons?.();
-    removeTurnQuoteButtons = null;
-    if (enabled) {
-      removeTurnQuoteButtons = installTurnQuoteButtons({
-        resolveMarkdown: resolveReplyMarkdown,
-        quote: quoteComposer,
-        copy: copyText,
-        text: (key) => client.i18n.t(messages, `bar.${key}`),
-      });
-    }
-  };
 
   const setDesktopEntry = (entry: DesktopEntry) => {
     if (stopped || entry === currentDesktopEntry) return;
@@ -141,15 +101,16 @@ export default function contribute(client: PluginClientContext) {
     }
   };
 
+  const webQuote = Platform.OS === "web" ? contributeWebQuote(client, setDesktopEntry) : null;
+
   const SettingsScreen = (props: PluginSurfaceProps) => (
     <FollowUpSettings
       {...props}
       onSettingsApplied={
-        Platform.OS === "web"
+        webQuote
           ? (applied) => {
               setDesktopEntry(applied.desktopEntry);
-              setTurnQuoteButton(applied.turnQuoteButton);
-              applyWebSettings?.(applied);
+              webQuote.apply(applied);
             }
           : undefined
       }
@@ -170,21 +131,14 @@ export default function contribute(client: PluginClientContext) {
 
   // Web and desktop quote from a bar that pops up over selected chat text, plus a Quote button
   // under each completed reply (toggleable in settings), and optional header/pill sheet entries.
-  if (Platform.OS === "web") setTurnQuoteButton(true);
-  const removeQuoting =
-    Platform.OS === "web"
-      ? contributeSelectionBar(client, quoteComposer, setDesktopEntry, setTurnQuoteButton, (fn) => {
-          applyWebSettings = fn;
-        })
-      : useDeclarativePill
-        ? () => {}
-        : contributeLegacyPills(client, caps);
+  const removeQuoting = webQuote
+    ? webQuote.remove
+    : useDeclarativePill
+      ? () => {}
+      : contributeLegacyPills(client, caps);
 
   return () => {
     stopped = true;
-    applyWebSettings = null;
-    removeTurnQuoteButtons?.();
-    removeTurnQuoteButtons = null;
     removeHeaderButtons?.();
     removeHeaderButtons = null;
     removeLegacyDesktopPills?.();
@@ -363,32 +317,34 @@ function contributeDeclarativePill(
   });
 }
 
-function contributeSelectionBar(
-  client: PluginClientContext,
-  quote: (text: string, agentId: string | null, followUp: string) => Promise<boolean>,
-  setDesktopEntry: (entry: DesktopEntry) => void,
-  setTurnQuoteButton: (enabled: boolean) => void,
-  registerApply: (fn: (applied: AppliedSettings) => void) => void,
-) {
+/**
+ * Web and desktop: joins the window-wide selection bar and per-turn Quote buttons. Paseo loads this
+ * bundle once per connected host with the plugin enabled; all of them share one bar, and each
+ * quote goes to the installation whose host runs the chat.
+ */
+function contributeWebQuote(client: PluginClientContext, setDesktopEntry: (entry: DesktopEntry) => void) {
   // The bar is plain DOM outside React, so it keeps the last settings read and rereads them each
   // time it opens; an edit shows up immediately after saving or from the next selection on.
   const t: Parameters<typeof defaultFollowUps>[0] = (key) => client.i18n.t(messages, key);
   let savedFollowUps: readonly FollowUp[] | null = null;
   let savedShortcuts: ShortcutsConfig = DEFAULT_SHORTCUTS;
+  let turnQuoteButton = true;
   let reading = false;
+  let stopped = false;
 
-  registerApply((applied) => {
-    savedFollowUps = applied.followUps;
-    savedShortcuts = applied.shortcuts;
-  });
+  const setTurnQuoteButton = (enabled: boolean) => {
+    if (enabled === turnQuoteButton) return;
+    turnQuoteButton = enabled;
+    membership.changed();
+  };
 
   const refresh = () => {
-    if (reading) return;
+    if (reading || stopped) return;
     reading = true;
     client
       .rpc(settingsRpc(quoteSettings.id).read, {})
       .then((result) => {
-        if (result.status !== "ready") return;
+        if (stopped || result.status !== "ready") return;
         const parsed = quoteSettings.schema.safeParse(result.values);
         if (!parsed.success) return;
         savedFollowUps = parsed.data.followUps ?? null;
@@ -403,15 +359,53 @@ function contributeSelectionBar(
         reading = false;
       });
   };
-  refresh();
-  return installSelectionQuote({
-    quote,
+
+  const member: WebQuoteMember = {
+    owns: (agentId) =>
+      (agentId ? client.composers({ agentId }) : client.composers({ focused: true })).length > 0,
+    async quote(text, agentId, followUp) {
+      const [composer] = agentId ? client.composers({ agentId }) : client.composers({ focused: true });
+      if (!composer) return false;
+      await insertQuote(composer, text, followUp);
+      return true;
+    },
+    async resolveMarkdown(agentId, domText) {
+      if (!agentId) return null;
+      try {
+        const page = await client.paseo.agents.ref(agentId).timeline.refetch({
+          direction: "tail",
+          limit: 40,
+          projection: "projected",
+          wholeTurns: true,
+        });
+        if (page.error || !page.entries.length) return null;
+        return matchAssistantMarkdown(page.entries, domText);
+      } catch {
+        return null;
+      }
+    },
     copy: copyText,
     followUps: () => usableFollowUps(savedFollowUps ?? defaultFollowUps(t)),
     shortcuts: () => savedShortcuts,
-    text: (key) => client.i18n.t(messages, `bar.${key}`),
+    turnQuoteButton: () => turnQuoteButton,
     refresh,
-  });
+    text: (key) => client.i18n.t(messages, `bar.${key}`),
+  };
+
+  const membership = joinWebQuote(member, installWebQuote);
+  refresh();
+
+  return {
+    apply(applied: AppliedSettings) {
+      savedFollowUps = applied.followUps;
+      savedShortcuts = applied.shortcuts;
+      setTurnQuoteButton(applied.turnQuoteButton);
+    },
+    remove() {
+      stopped = true;
+      membership.leave();
+    },
+  };
 }
 
 function contributeHeaderButtons(client: PluginClientContext, caps: HostCapabilities) {
